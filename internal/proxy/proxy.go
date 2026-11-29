@@ -115,7 +115,9 @@ type Manager struct {
 	// endDates is the day each account's subscription ends (endings.go);
 	// handPicked the account of each provider the user picked last, which
 	// Switcher does not move away from to use up an ending account.
-	endDates           map[string]string
+	endDates map[string]string
+	// inactive holds the accounts the user made inactive (inactive.go).
+	inactive           map[string]bool
 	handPicked         map[string]string
 	claudeReroute      map[string]string
 	limits             map[string]int // usage limits (limits.go), persisted
@@ -140,11 +142,14 @@ type Manager struct {
 	fableSpent map[string]bool
 	// fableResetting keeps automatic Fable resets to one run at a time.
 	fableResetting atomic.Bool
-	planChecked    map[string]time.Time
-	resetEvents    map[string]ResetEvent
-	resetSerial    uint64
-	quotaRevision  map[string]uint64
-	spentCredits   map[string]map[string]int64
+	// refused is until when an account whose subscription Anthropic refused
+	// stays out (refused.go).
+	refused       map[string]time.Time
+	planChecked   map[string]time.Time
+	resetEvents   map[string]ResetEvent
+	resetSerial   uint64
+	quotaRevision map[string]uint64
+	spentCredits  map[string]map[string]int64
 	// quotaLog records the accounts' quota over time for Insights: usage
 	// readings, limits refused and switches. Nil records nothing.
 	quotaLog *quota.Recorder
@@ -213,6 +218,8 @@ func New(st *store.Store, providers map[string]provider.Provider, registration [
 		limits:             validLimits(state.UsageLimits),
 		endDates:           validEndDates(state.EndDates),
 		handPicked:         validHandPicks(state.HandPicked, providers),
+		inactive:           validInactive(state.Inactive),
+		refused:            validRefused(state.Refused),
 		planChecked:        map[string]time.Time{},
 		resetEvents:        map[string]ResetEvent{},
 		quotaRevision:      map[string]uint64{},
@@ -354,6 +361,9 @@ func (m *Manager) activateWithReceipt(id, receipt string) error {
 	account, err := m.store.Get(id)
 	if err != nil {
 		return err
+	}
+	if m.inactiveLocked(id) {
+		return ErrInactive
 	}
 	return m.mutateStateLocked(func() {
 		m.active[account.Provider] = id
@@ -692,7 +702,9 @@ func (m *Manager) RefreshUsageAll(ctx context.Context) {
 	for _, account := range accounts {
 		if _, ok := m.providers[account.Provider]; ok {
 			m.mu.Lock()
-			jobs = append(jobs, job{id: account.ID, gen: m.generation[account.ID]})
+			if !m.inactiveLocked(account.ID) {
+				jobs = append(jobs, job{id: account.ID, gen: m.generation[account.ID]})
+			}
 			m.mu.Unlock()
 		}
 	}
@@ -735,8 +747,10 @@ func (m *Manager) refreshAccount(ctx context.Context, id string, gen uint64, for
 	defer lock.Unlock()
 	m.mu.Lock()
 	valid := m.generation[id] == gen
+	// An inactive account is not checked, and its token is not refreshed.
+	inactive := m.inactiveLocked(id)
 	m.mu.Unlock()
-	if !valid {
+	if !valid || inactive {
 		return provider.Usage{}
 	}
 	a, err := m.store.Get(id)
@@ -872,7 +886,8 @@ func (m *Manager) liftParkWithRoom(id, email string, gen uint64, parked time.Tim
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// A new park during the check, or a new sign-in, belongs to later evidence.
-	if until, ok := m.exhausted[id]; !ok || !until.Equal(parked) || m.generation[id] != gen {
+	// A refused subscription can still show usage with room.
+	if until, ok := m.exhausted[id]; !ok || !until.Equal(parked) || m.generation[id] != gen || m.refusedLocked(id) {
 		return
 	}
 	if err := m.clearExhaustedLocked(id); err != nil {
@@ -1054,7 +1069,7 @@ func (m *Manager) pickLocked(providerID string) (store.Account, error) {
 		if a.Provider != providerID {
 			continue
 		}
-		if a.ID == m.active[providerID] && hasCredentials(a) {
+		if a.ID == m.active[providerID] && hasCredentials(a) && !m.inactiveLocked(a.ID) {
 			active = &accounts[i]
 			break
 		}
@@ -1110,6 +1125,8 @@ func (m *Manager) persistLocked() error {
 		UsageLimits:        maps.Clone(m.limits),
 		EndDates:           maps.Clone(m.endDates),
 		HandPicked:         maps.Clone(m.handPicked),
+		Inactive:           maps.Clone(m.inactive),
+		Refused:            refusedUnix(m.refused),
 	})
 }
 
@@ -1193,7 +1210,7 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		switch {
-		case resp.StatusCode == http.StatusUnauthorized && !refreshed[account.ID]:
+		case resp.StatusCode == http.StatusUnauthorized && !refreshed[account.ID] && !refusedResponse(resp):
 			refreshed[account.ID] = true
 			drain(resp)
 			// On a failed refresh the next attempt sends the same token; its
@@ -1208,6 +1225,19 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			drain(resp)
 			if readErr != nil || len(body429) > 1<<20 {
 				writeError(w, http.StatusBadGateway, "upstream error response too large or unreadable")
+				return
+			}
+			// A lapsed subscription: no reset clears it, so none is spent;
+			// the request goes on to another account.
+			if provider.SubscriptionRefused(resp.StatusCode, body429) && m.SubscriptionRefused(account.ID) {
+				retry, _, stateErr := m.handleExhaustion(providerID, account.ID, time.Now().Add(refusedFor), epoch, false)
+				if stateErr != nil {
+					log.Printf("proxy: save routing state: %v", stateErr)
+				}
+				if retry {
+					continue
+				}
+				copyResponseStatus(w, resp.StatusCode, body429, resp.Header)
 				return
 			}
 			until, exhausted := prov.ParseRateLimit(r.Context(), account, resp.StatusCode, body429)
