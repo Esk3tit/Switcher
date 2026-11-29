@@ -498,6 +498,12 @@ type accountView struct {
 	EndDate     string `json:"end_date,omitempty"`
 	Ending      bool   `json:"ending,omitempty"`
 	PaidThrough int64  `json:"paid_through,omitempty"`
+	// SubscriptionRefused says Anthropic refused the subscription lately
+	// (canceled or payment past due), so Switcher does not use the account.
+	SubscriptionRefused bool `json:"subscription_refused,omitempty"`
+	// Inactive says the user made the account inactive: kept, but hidden
+	// from the menu bar, never checked or used, with no usage shown.
+	Inactive bool `json:"inactive,omitempty"`
 	// AppLoginAvailable says the provider's own apps share a sign-in
 	// Switcher can set when asked (Antigravity's agy and app);
 	// AppLoginActive that they are signed in with this account.
@@ -573,7 +579,7 @@ func (a *API) viewWithSettings(acc store.Account, preferences settings.Settings)
 	// can offer spending one. The upstream call is TTL-cached: /api/state
 	// is polled every few seconds and must never make the request path
 	// wait on chatgpt.com or api.anthropic.com.
-	if rc, ok := a.Providers[acc.Provider].(provider.ResetCreditProvider); ok {
+	if rc, ok := a.Providers[acc.Provider].(provider.ResetCreditProvider); ok && !v.Inactive {
 		if credits, ok := a.cachedResetCredits(rc, acc); ok {
 			expiries := make([]int64, 0, len(credits))
 			for _, credit := range credits {
@@ -611,6 +617,10 @@ func viewBaseWithSettings(a *API, acc store.Account, preferences settings.Settin
 		Active:      acc.ID == a.Proxy.ActiveID(acc.Provider),
 		LastRefresh: acc.LastRefresh,
 		Health:      a.Proxy.AccountHealth(acc.ID),
+		Inactive:    a.Proxy.Inactive(acc.ID),
+	}
+	if v.Inactive {
+		v.Health = proxy.Health{Condition: "inactive"}
 	}
 	_, v.SupportsBankedResets = a.Providers[acc.Provider].(provider.ResetCreditProvider)
 	v.AutoUseReset = autoUseResetMode(acc)
@@ -631,6 +641,7 @@ func viewBaseWithSettings(a *API, acc store.Account, preferences settings.Settin
 	if v.EndDate = a.Proxy.EndDate(acc.ID); v.EndDate != "" {
 		v.Ending = a.Proxy.Ending(acc.ID)
 	}
+	v.SubscriptionRefused = a.Proxy.Refused(acc.ID)
 	if apps, ok := a.Providers[acc.Provider].(provider.AppLoginProvider); ok {
 		v.AppLoginAvailable = true
 		v.AppLoginActive = a.appLogins.email(acc.Provider, apps) == acc.Email && acc.Email != ""
@@ -641,6 +652,9 @@ func viewBaseWithSettings(a *API, acc store.Account, preferences settings.Settin
 		}
 	}
 	v.Usage, v.LastReset, v.QuotaRevision, v.QuotaEpoch = a.Proxy.QuotaSnapshot(acc.ID)
+	if v.Inactive {
+		v.Usage = nil
+	}
 	if v.Usage != nil && v.Usage.Plan != "" {
 		v.Plan = v.Usage.Plan
 	}
@@ -1367,6 +1381,10 @@ func (a *API) handleActivate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such account"})
 		return
 	}
+	if a.Proxy.Inactive(id) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": proxy.ErrInactive.Error()})
+		return
+	}
 	// Switching Claude Code's own login stays on this Mac, a phone approved
 	// on it, or a Mac paired with it: a paired Mac uses this one's accounts,
 	// so its switch is this Mac's switch, Claude Code's login included.
@@ -1889,6 +1907,7 @@ func (a *API) handleAccountPatch(w http.ResponseWriter, r *http.Request) {
 		AutoFableReset *string `json:"auto_fable_reset"`
 		UsageLimit     *int    `json:"usage_limit"`
 		EndDate        *string `json:"end_date"`
+		Inactive       *bool   `json:"inactive"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
@@ -1920,6 +1939,16 @@ func (a *API) handleAccountPatch(w http.ResponseWriter, r *http.Request) {
 	if body.EndDate != nil && proxy.CheckEndDate(*body.EndDate) != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": proxy.ErrInvalidEndDate.Error()})
 		return
+	}
+	if body.Inactive != nil {
+		if err := a.Proxy.SetInactive(id, *body.Inactive); err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, store.ErrNotFound) {
+				status = http.StatusNotFound
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
 	}
 	if body.EndDate != nil {
 		if err := a.Proxy.SetEndDate(id, *body.EndDate); err != nil {
@@ -2019,7 +2048,7 @@ func (a *API) handleUseReset(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusBadRequest
 		case errors.Is(err, proxy.ErrNoResetCredits):
 			status = http.StatusConflict
-		case errors.Is(err, proxy.ErrResetPending):
+		case errors.Is(err, proxy.ErrResetPending), errors.Is(err, proxy.ErrInactive):
 			status = http.StatusConflict
 		}
 		message := "The reset did not go through"
