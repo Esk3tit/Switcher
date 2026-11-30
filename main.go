@@ -165,6 +165,12 @@ func main() {
 		}
 		os.Exit(runTray(*port))
 
+	case args[0] == "antigravity-statusline":
+		// Invoked by agy's documented statusLine hook: parse the JSON payload
+		// from stdin, save a sanitized local quota snapshot, print nothing so
+		// agy's default status line stays clean, and always exit 0.
+		_, _ = antigravity.IngestStatusLine(os.Stdin, config.Dir(), time.Now())
+
 	case args[0] == "version":
 		fmt.Println("switcher " + version)
 	case args[0] == "licenses":
@@ -337,12 +343,13 @@ func run(port, desktopRelayPort int) {
 	if err := claudeProvider.ConfigureNative(st, config.Dir()); err != nil {
 		log.Printf("native Claude switching unavailable: %v", err)
 	}
+	antigravityProvider := antigravity.New()
 	registered := []provider.Provider{
 		codex.New(),
 		claudeProvider,
 		grok.New(),
 		opencode.New(),
-		antigravity.New(),
+		antigravityProvider,
 		gemini.New(),
 		copilot.New(),
 	}
@@ -386,6 +393,11 @@ func run(port, desktopRelayPort int) {
 	// Claude Code's login and Claude Desktop conversations move off an
 	// account that runs out of usage, unless the user turned that off.
 	proxyManager.SetClaudeAutoSwitch(settingsStore.AutoSwitchClaude)
+	// In safe local Antigravity mode (the default), Switcher never refreshes
+	// Google OAuth tokens or polls Google's cloud endpoints for Antigravity.
+	proxyManager.SetSkipProviderUsage(func(providerID string) bool {
+		return providerID == "antigravity" && antigravity.NormalizeMode(settingsStore.Load().AntigravityMode) != antigravity.ModeOAuth
+	})
 	// Once Claude Code's requests go through the Desktop relay, a switch
 	// leaves its login alone, and with it its Remote Control sessions.
 	proxyManager.SetClaudeCodeRouted(cachedFor(time.Second, claudeCodeRouted(5*time.Second, func() desktoprelay.SetupStatus {
@@ -422,7 +434,11 @@ func run(port, desktopRelayPort int) {
 	}
 	// Successful logins persist immediately from the callback goroutine;
 	// the first account of a provider automatically becomes active.
+	var onLoginSaved func()
 	logins := login.New(func(a *store.Account, reloginTarget string) error {
+		if a.Provider == "antigravity" && antigravity.NormalizeMode(settingsStore.Load().AntigravityMode) != antigravity.ModeOAuth {
+			return errors.New("Antigravity is in Safe local mode; switch to Direct OAuth in Settings to save an OAuth account")
+		}
 		var err error
 		if reloginTarget != "" {
 			err = proxyManager.ReplaceReloginAccount(a, reloginTarget)
@@ -433,9 +449,12 @@ func run(port, desktopRelayPort int) {
 			return err
 		}
 		if proxyManager.ActiveID(a.Provider) == "" {
-			return proxyManager.Activate(a.ID)
+			err = proxyManager.Activate(a.ID)
 		}
-		return nil
+		if onLoginSaved != nil {
+			onLoginSaved()
+		}
+		return err
 	})
 	mgmtAPI := &mgmtapi.API{Store: st, Proxy: proxyManager, Logins: logins, ManagementKey: managementKey}
 
@@ -495,19 +514,26 @@ func run(port, desktopRelayPort int) {
 		DesktopSessionMetadata: metadataIndex,
 		ManagementKey:          managementKey, Version: version, Updater: updater, Awake: keepAwake, Load: sysload.New(), Home: home, ClaudeConfigDir: os.Getenv("CLAUDE_CONFIG_DIR"), Usage: usageService,
 		Settings: settingsStore, Port: port, RemoteClient: remoteClient, Handback: handBack,
-		Autostart:    autostart.New(executablePath()),
-		UsageDevices: usage.OpenDeviceStore(filepath.Join(config.Dir(), "usage-devices")),
-		Quota:        quotaLog,
-		CodexHistory: usage.OpenCodexHistory(filepath.Join(config.Dir(), "codex-history.json")),
-		MachineName:  remote.MachineName(),
+		AntigravityLocal: antigravity.NewLocalManager(config.Dir(), home, executablePath(), antigravityProvider.AppLogin),
+		Autostart:        autostart.New(executablePath()),
+		UsageDevices:     usage.OpenDeviceStore(filepath.Join(config.Dir(), "usage-devices")),
+		Quota:            quotaLog,
+		CodexHistory:     usage.OpenCodexHistory(filepath.Join(config.Dir(), "codex-history.json")),
+		MachineName:      remote.MachineName(),
 		// The tray's Quit Switcher: stop as on SIGTERM, which also tells
 		// the login service not to restart it.
 		Quit: func() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) },
 	}
+	onLoginSaved = api.StateChanged
 	// The paired computers' latest usage, kept in memory only, is written
 	// before an update or a change of listeners replaces this process.
 	reexec.BeforeExec(api.UsageDevices.Flush)
-	reexec.BeforeExec(func() { _ = quotaLog.Flush() })
+	reexec.BeforeExec(func() {
+		_ = quotaLog.Flush()
+		if api.AntigravityLocal != nil {
+			api.AntigravityLocal.CancelSync()
+		}
+	})
 	// Usage added up across a host and the computers that use it: this
 	// computer's own, and the others' as the host keeps them.
 	usageService.SetIdentity(api.UsageIdentity)
@@ -520,6 +546,12 @@ func run(port, desktopRelayPort int) {
 		refresh := func() {
 			if !remoteClient.Connected() {
 				proxyManager.RefreshUsageAll(context.Background())
+				if !proxyManager.HandedBack() {
+					cur := settingsStore.Load()
+					if antigravity.NormalizeMode(cur.AntigravityMode) == antigravity.ModeLocal && cur.AntigravityLocalEnabled && api.AntigravityLocal != nil {
+						_, _ = api.AntigravityLocal.SyncIfStale(context.Background(), antigravity.DefaultAutoSyncInterval)
+					}
+				}
 				// Screens waiting for a change see the new usage now.
 				api.StateChanged()
 			}
@@ -539,7 +571,7 @@ func run(port, desktopRelayPort int) {
 	// flow, so every path is served on every listener.
 	callbackMux := http.NewServeMux()
 	for _, path := range []string{"/auth/callback", "/callback", "/oauth-callback", "/oauth2callback"} {
-		callbackMux.HandleFunc("GET "+path, callbackHandler(logins, unnamedCallbacks[path]))
+		callbackMux.HandleFunc("GET "+path, callbackHandlerWith(logins, remoteClient, unnamedCallbacks[path]))
 	}
 	callbacks := &callbackListeners{handler: callbackMux, held: map[string]bool{}}
 	for _, port := range callbackPorts {
@@ -550,6 +582,7 @@ func run(port, desktopRelayPort int) {
 	// A sign-in in the browser starts only while Switcher itself answers
 	// where the provider sends the browser back to.
 	api.CallbackReady = callbacks.readyFor
+	remoteClient.CallbackReady = callbacks.readyFor
 
 	mux := http.NewServeMux()
 	api.Register(mux)
@@ -721,6 +754,9 @@ func run(port, desktopRelayPort int) {
 	// and the quota history.
 	api.UsageDevices.Flush()
 	_ = quotaLog.Flush()
+	if api.AntigravityLocal != nil {
+		api.AntigravityLocal.CancelSync()
+	}
 	if desktopRelay != nil {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if err := desktopRelay.Close(closeCtx); err != nil {
@@ -903,6 +939,15 @@ var unnamedCallbacks = map[string]string{"/auth/callback": "codex", "/callback":
 // tiny result page. provider is the one whose unnamed callbacks come back
 // here, if any.
 func callbackHandler(logins *login.Manager, provider string) http.HandlerFunc {
+	return callbackHandlerWith(logins, nil, provider)
+}
+
+type remoteLoginCompleter interface {
+	Connected() bool
+	CompleteLogin(ctx context.Context, provider, state, code string) (string, error)
+}
+
+func callbackHandlerWith(logins *login.Manager, remoteClient remoteLoginCompleter, provider string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		code := r.URL.Query().Get("code")
 		state := r.URL.Query().Get("state")
@@ -913,7 +958,9 @@ func callbackHandler(logins *login.Manager, provider string) http.HandlerFunc {
 		// Such a callback is no proof it is the provider's: a wrong code in
 		// it fails this page alone, and the sign-in waits for the real one.
 		var err error
-		if state == "" {
+		if remoteClient != nil && remoteClient.Connected() {
+			state, err = remoteClient.CompleteLogin(r.Context(), provider, state, code)
+		} else if state == "" {
 			state, err = logins.CompleteUnnamedFor(r.Context(), provider, code)
 		} else {
 			err = logins.Complete(r.Context(), state, code)
