@@ -9,9 +9,10 @@ const claude = {
   usage: { windows: [{ label: 'Weekly', used_percent: 69, resets_at: now + 2 * 86400 + 8 * 3600 }] },
 };
 
-test('without a view the cards are the phone\'s: the proxy\'s account, your Mac, bars', () => {
+test('without a view the cards are the phone\'s: Claude Code\'s login for Claude, your Mac, bars', () => {
   const html = accountHTML(claude, now);
-  assert.match(html, /class="account is-active"/);
+  assert.doesNotMatch(html, /is-active/, 'the proxy alone does not make a Claude account the one in use');
+  assert.match(accountHTML({ ...claude, native_active: true }, now), /class="account is-active"/);
   assert.match(html, /class="lines"/);
   assert.match(stateHTML({ accounts: [] }, now), /Add them in Switcher on your Mac\./);
 });
@@ -21,7 +22,7 @@ test('a view picks the account in use, the place in hints and the bars', () => {
   const html = accountHTML(claude, now, view);
   assert.doesNotMatch(html, /is-active/);
   assert.match(html, /<button type="button" class="row-main" data-use="claude-a">/);
-  assert.match(html, /Use also switches Claude Code on this computer\./);
+  assert.doesNotMatch(html, /also switches Claude Code/, 'no hint repeats what Use does');
   assert.match(html, /class="lines no-bars"/);
   assert.match(accountHTML({ ...claude, native_active: true }, now, view), /class="account is-active"/);
   assert.match(stateHTML({ accounts: [claude] }, now, view), /data-use="claude-a"/);
@@ -85,6 +86,20 @@ test('local_agy card renders as read-only without switch or limit controls', () 
   };
   const html = accountHTML(local, now, { limits: true, selected: () => false });
   assert.match(html, /class="account is-active"/);
-  assert.match(html, /Local via agy/);
+  assert.doesNotMatch(html, /Local via agy/);
   assert.doesNotMatch(html, /data-use=|data-limit=/);
+});
+
+test("Antigravity's Claude & GPT rows (C/G) show unless turned off", () => {
+  const ag = {
+    id: 'antigravity-a', provider: 'antigravity', email: 'g@example.com',
+    usage: { windows: [
+      { label: '5-hour', used_percent: 3 }, { label: 'Weekly', used_percent: 59 },
+      { label: 'C/G 5-hour', used_percent: 0 }, { label: 'C/G weekly', used_percent: 50 },
+    ] },
+  };
+  assert.match(stateHTML({ accounts: [ag] }, now), /C\/G weekly/);
+  const hidden = stateHTML({ accounts: [ag], antigravity_other_models: false }, now);
+  assert.doesNotMatch(hidden, /C\/G/);
+  assert.match(hidden, /Weekly/);
 });

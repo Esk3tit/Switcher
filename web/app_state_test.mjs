@@ -90,7 +90,7 @@ assert.equal(pendingRechecks.has('removed'), false,
 const formatStart = source.indexOf('function resetTime(untilUnix, description = ');
 const formatEnd = source.indexOf('\nfunction toast(', formatStart);
 const limitStart = source.indexOf('// Usage limits: an account keeps');
-const windowStart = source.indexOf('function windowHTML(win, providerID, limit = 0) {');
+const windowStart = source.indexOf('function windowHTML(win, providerID, limit = 0, label = win.label) {');
 const windowEnd = source.indexOf('\nfunction accountHTML(', windowStart);
 assert.ok(formatStart >= 0 && formatEnd > formatStart && limitStart >= 0 && windowStart > limitStart && windowEnd > windowStart);
 const hover = vm.createContext({
@@ -100,17 +100,29 @@ const hover = vm.createContext({
   Date, Intl, Number, Math,
 });
 vm.runInContext(source.slice(formatStart, formatEnd) + '\n' + source.slice(limitStart, windowEnd) +
-  '\nthis.windowHTML = windowHTML;', hover);
+  '\nthis.windowHTML = windowHTML; this.windowsHTML = windowsHTML;', hover);
 const reset = Math.floor(Date.now() / 1000) + 3600;
 const markup = hover.windowHTML({ label: 'Session', used_percent: 20, resets_at: reset }, 'fake');
 assert.match(markup, /<time class="reset-badge" datetime="\d{4}-\d\d-\d\dT[^\"]+Z" title="Provider-reported reset:/);
-assert.match(markup, /<div class="recover" title="Provider-reported reset:/);
+assert.equal(markup.match(/1h/g)?.length, 1, 'the time to the reset shows once');
+assert.doesNotMatch(markup, /class="recover"|bar-name/, 'no repeated refill line or provider name in the bar');
 for (const missing of [null, 0, reset - 7200]) {
   const html = hover.windowHTML({ label: 'Session', used_percent: 20, resets_at: missing }, 'fake');
   assert.doesNotMatch(html, /Provider-reported reset:|<time class="reset-badge"/);
   assert.doesNotMatch(html, /soon|a moment|\+20% in/);
 }
 assert.match(hover.windowHTML({ label: 'Session', used_percent: 100, resets_at: null }, 'fake'), /Reset time not reported/);
+{
+  // Antigravity with Claude & GPT quota: a Gemini column and a Claude & GPT
+  // column, one row per window, never the menu bar's C/G shorthand.
+  const ag = w => ({ label: w, used_percent: 30, resets_at: reset });
+  const grid = hover.windowsHTML({ provider: 'antigravity', usage: { windows: [ag('5-hour'), ag('Weekly'), ag('C/G 5-hour'), ag('C/G weekly')] } });
+  assert.match(grid, /quota-grid[\s\S]*>Gemini<[\s\S]*>Claude &amp; GPT<[\s\S]*qg-label">5-hour<[\s\S]*qg-label">Weekly</);
+  assert.doesNotMatch(grid, />[^<]*C\/G/, "no visible C/G text");
+  assert.equal(grid.match(/qg-label/g).length, 2, 'C/G weekly shares the Weekly row');
+  const plain = hover.windowsHTML({ provider: 'antigravity', usage: { windows: [ag('5-hour'), ag('Weekly')] } });
+  assert.doesNotMatch(plain, /quota-grid/, 'without Claude & GPT windows the rows stay a plain list');
+}
 assert.match(hover.windowHTML({ label: 'Session', used_percent: 100, resets_at: reset - 7200 }, 'fake'), /Reset time passed/);
 
 const accountContext = vm.createContext({
@@ -128,6 +140,7 @@ const accountContext = vm.createContext({
   healthText: () => 'Usage current',
   escapeHTML: hover.escapeHTML,
   windowHTML: w => w.label,
+  windowsHTML: account => account.usage.windows.map(w => w.label).join(''),
   fmtRemaining: seconds => seconds > Date.now() / 1000 ? '1h' : null,
 });
 vm.runInContext(source.slice(formatStart, formatEnd) + '\n' + source.slice(limitStart, windowStart) +
@@ -139,9 +152,21 @@ const withCredit = accountContext.accountHTML({ id: 'banked-id', provider: 'code
   email: 'banked@example.com', plan: 'prolite', health: { condition: 'usage_current' },
   reset_credits: { count: 1 } });
 assert.doesNotMatch(withoutCredit, /class="banked"|data-act="use-reset"/);
-assert.match(withoutCredit, /class="identity-line"[\s\S]*class="email"[\s\S]*class="account-badge active-status"/);
+assert.match(withoutCredit, /class="account active"[\s\S]*class="identity-line"[\s\S]*class="email"/);
+assert.doesNotMatch(withoutCredit, /account-badge/, "the edge marks the account in use, no pill");
 assert.doesNotMatch(withoutCredit, /data-act="activate"/, 'active cards must not repeat Active in a disabled action');
-assert.match(withCredit, /class="meta">[\s\S]*Pro 5x[\s\S]*<span class="banked"[^>]*>⚡ 1 banked<\/span>[\s\S]*<\/div>\s*<div class="account-health/);
+assert.match(withCredit, /class="meta">[\s\S]*Pro 5x[\s\S]*<span class="banked"[^>]*>⚡ 1 banked<\/span>/);
+assert.doesNotMatch(withCredit, /account-health/, 'current usage needs no status line');
+{
+  const fresh = accountContext.accountHTML({ id: 'fresh-id', provider: 'codex', email: 'f@example.test',
+    health: { condition: 'usage_current', last_usage_success: Math.floor(Date.now() / 1000) - 180 } });
+  assert.match(fresh, /data-act="recheck"[^>]*title="Updated 3m ago · Recheck usage"[\s\S]*<span class="recheck-age">3m ago<\/span>/,
+    'the refresh button carries how old the usage is');
+  const stale = accountContext.accountHTML({ id: 'stale-id', provider: 'codex', email: 's@example.test',
+    health: { condition: 'needs_relogin' } });
+  assert.match(stale, /class="account-health needs_relogin"/, 'a problem still gets its line');
+  assert.doesNotMatch(stale, /recheck-age/);
+}
 assert.match(withCredit, /data-account-menu[^>]*aria-haspopup="menu"[^>]*aria-expanded="false"/);
 assert.doesNotMatch(withCredit.match(/<div class="actions">([\s\S]*?)<\/div>/)?.[1] || '', /class="banked"|data-act="use-reset"|data-act="relogin"|data-act="delete"/);
 const menu = accountContext.accountMenuHTML({ id: 'banked-id', provider: 'codex',
@@ -187,7 +212,8 @@ assert.match(compactCard, /data-account-menu/);
 assert.equal((compactCard.match(/class="compact-credit"/g) || []).length, 2);
 assert.match(compactCard, /Banked reset expiry[\s\S]*Reset 1[\s\S]*title="Banked reset expires:/);
 const activeCompact = accountContext.compactAccountHTML({ id: 'active-id', provider: 'codex', email: 'active@example.com', plan: 'pro' });
-assert.match(activeCompact, /class="identity-line"[\s\S]*class="email"[\s\S]*class="account-badge active-status"/);
+assert.match(activeCompact, /class="account compact-card active"[\s\S]*class="identity-line"[\s\S]*class="email"/);
+assert.doesNotMatch(activeCompact, /account-badge/);
 assert.doesNotMatch(activeCompact, /data-act="activate"/);
 const freeAccount = { id: 'free-id', provider: 'codex', email: 'free@example.test', plan: 'free',
   health: { condition: 'usage_current' }, usage: { available: true, windows: [
@@ -202,7 +228,7 @@ const nativeNotSelected = accountContext.compactAccountHTML({ id: 'active-id', p
 assert.match(nativeNotSelected, /Use in Claude Code/);
 assert.doesNotMatch(nativeNotSelected, /account-badge active-status/);
 const nativeSelected = accountContext.compactAccountHTML({ id: 'native-claude', provider: 'claude', email: 'fixture@example.test', native_switch_available: true, native_active: true });
-assert.match(nativeSelected, /account-badge active-status/);
+assert.doesNotMatch(nativeSelected, /account-badge|In Claude Code/, 'the card edge marks the account in use; no pill repeats it');
 assert.doesNotMatch(nativeSelected, /data-act="activate"/);
 accountContext.pendingActivations.add('switching-claude');
 const switchingClaude = { id: 'switching-claude', provider: 'claude', email: 'fixture@example.test', native_switch_available: true, native_active: false };
@@ -216,12 +242,11 @@ const proxyClaude = { id: 'proxy-claude', provider: 'claude', email: 'proxy@exam
 const nativeClaude = { ...proxyClaude, id: 'native-claude', email: 'native@example.test', native_active: true };
 for (const renderAccount of [accountContext.accountHTML, accountContext.compactAccountHTML]) {
   const proxyCard = renderAccount(proxyClaude), nativeCard = renderAccount(nativeClaude);
-  assert.match(proxyCard, /Proxy active/);
-  assert.doesNotMatch(proxyCard, /account-state">Idle|Claude Code active/);
-  assert.match(nativeCard, /Claude Code active/);
-  assert.doesNotMatch(nativeCard, /Proxy active/);
-  assert.match(renderAccount({ ...nativeClaude, id: 'proxy-claude' }), /Claude Code active[\s\S]*Proxy active/,
-    'matching native and proxy selections must still be identified independently');
+  assert.match(proxyCard, /proxy-status"[^>]*>Proxy</, 'the proxy on another account than Claude Code says so');
+  assert.doesNotMatch(proxyCard, /account-state">Idle|In Claude Code/);
+  assert.doesNotMatch(nativeCard, /Proxy|In Claude Code/);
+  assert.doesNotMatch(renderAccount({ ...nativeClaude, id: 'proxy-claude' }), /Proxy|In Claude Code/,
+    'one account with both Claude Code and the proxy needs no pill: its edge says it');
 }
 
 let compactPage = false;
@@ -254,6 +279,7 @@ const renderContext = vm.createContext({
   accountHTML: account => `expanded-${account.id}`,
   compactAccountHTML: account => `compact-${account.id}`,
   inactiveListHTML: accounts => accounts.map(a => `inactive-${a.id}`).join(''),
+  withShownWindows: account => account,
 });
 const renderStart = source.indexOf('function render() {');
 const renderEnd = source.indexOf('\n/* ---------- usage ---------- */', renderStart);
@@ -464,7 +490,7 @@ console.log('State ordering and fast Recheck reconciliation: OK');
     /menu-usage-limit/, 'no weekly or monthly window: nothing to limit');
   const card = accountContext.accountHTML({ id: 'kept-id', provider: 'codex', email: 'k@example.com', plan: 'pro', usage_limit: 20, at_limit: true,
     health: { condition: 'usage_current' }, usage: weekly });
-  assert.match(card, /<span class="routing-warning"[^>]*>At its 20% limit<\/span>/);
+  assert.match(card, /<span class="routing-warning"[^>]*>Keeps 20% · reached<\/span>/);
   assert.match(accountContext.accountHTML({ id: 'kept-id', provider: 'codex', email: 'k@example.com', usage_limit: 20, health: {}, usage: weekly }),
     /<span class="limit-note"[^>]*>Keeps 20%<\/span>/);
   const bar = hover.windowHTML({ label: 'Weekly', used_percent: 50, resets_at: null }, 'fake', 20);
@@ -486,7 +512,7 @@ console.log('State ordering and fast Recheck reconciliation: OK');
   assert.match(dock, /<details class="inactive-list" open>/);
   assert.match(dock, /class="inactive-count">1</);
   assert.match(dock, /data-act="inactive" data-mode="off" data-account-id="gone-1"[\s\S]*Make active/);
-  assert.match(dock, /Paused/);
+  assert.doesNotMatch(dock, /Paused|Parked|Skipped by switching/, 'the dock says Inactive and a count, nothing more');
   assert.doesNotMatch(dock, />Idle</);
 }
 
@@ -560,7 +586,7 @@ console.log('State ordering and fast Recheck reconciliation: OK');
     health: { condition: 'usage_current' },
     usage: { available: true, windows: [{ label: 'Gemini 5-hour', used_percent: 20 }] },
   });
-  assert.match(localCard, /local-agy-status[\s\S]*Local via agy/);
+  assert.doesNotMatch(localCard, /In agy/);
   assert.match(localCard, /Synced locally via agy/);
   assert.match(localCard, /data-act="ag-local-sync"/, 'local agy card should offer on-demand agy PTY sync');
   assert.doesNotMatch(localCard, /data-act="recheck"|data-act="activate"/, 'local agy card must never offer OAuth recheck or activate');
