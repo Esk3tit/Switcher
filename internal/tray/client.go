@@ -37,6 +37,7 @@ type State struct {
 	Awake  *Awake `json:"awake"`
 	Remote *struct {
 		Role      string `json:"role"` // client: using the host; local: paired, not using it
+		Away      bool   `json:"away"` // local because the host stopped answering
 		Host      string `json:"host"`
 		Connected bool   `json:"connected"`
 		// HostUpdate is the host's Switcher version and update, while used.
@@ -122,6 +123,11 @@ type Window struct {
 	Label       string  `json:"label"`
 	UsedPercent float64 `json:"used_percent"`
 	ResetsAt    float64 `json:"resets_at"`
+	// A window in money (a Claude Enterprise seat's monthly spend).
+	Spent    *float64 `json:"spent"`
+	Limit    float64  `json:"limit"`
+	Currency string   `json:"currency"`
+	Uncapped bool     `json:"uncapped"`
 }
 
 // Awake is the keep-awake state.

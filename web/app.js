@@ -6,15 +6,22 @@ import { createRemote } from './remote.js';
 import { createHandback, remoteBannerHTML as hostBannerHTML, handbackBannerHTML, autostartHTML, machineWord } from './toggles.js';
 import { createPhoneSettings } from './phone-settings.js';
 import { createLoadPage } from './load-page.js';
+import { mount as mountMenuLoad } from './menu-load-settings.js';
 import { createInsightsPage } from './insights.js';
 import { switcherMark, playMark } from './brand.js';
 import { mergeInstallProgress, installProgressHTML, paintInstallProgress } from './update-progress.js';
 import { createLiveState } from './live-state.js';
 import { SECTIONS, navHTML, sectionHeadHTML, accountLayout, LAYOUTS, layoutChooserHTML, menuPreviewHTML, ladderHTML, bankedResetsRulesHTML, reserveVisualHTML, accountModesVisualHTML, antigravityModeHTML, securityHeroHTML } from './settings-visuals.js';
 
-// The load page: what is using this computer, or the host. The menu bar's
-// and the tray's load card open it as #load.
-const loadPage = createLoadPage({ api, root: document.getElementById('load-page') });
+// The load page: every computer's load, and what is using the one picked.
+// The menu bar's and the tray's load open it as #load, or #load/<id> for
+// one computer; the link follows the computer picked.
+const isLoadHash = hash => hash === '#load' || /^#load\/[a-z0-9]+$/.test(hash || '');
+const loadHashID = hash => (String(hash || '').match(/^#load\/([a-z0-9]+)$/) || [])[1] || null;
+const loadPage = createLoadPage({ api, root: document.getElementById('load-page'), onPick: id => {
+  if (document.getElementById('load-page').hidden) return;
+  if (globalThis.location?.hash !== `#load/${id}`) history.replaceState(null, '', `#load/${id}`);
+} });
 
 const providersEl = document.getElementById('providers');
 const resetFeedback = createResetFeedback({ getCard: id => [...providersEl.querySelectorAll('.account')].find(card => card.dataset.id === id) });
@@ -667,13 +674,47 @@ function windowHTML(win, providerID, limit = 0, label = win.label) {
     ? `<time class="reset-badge" datetime="${exact.iso}" title="${escapeHTML(exact.title)}"><span class="reset-word">resets in </span>${escapeHTML(remaining)}</time>`
     : `<span class="reset-badge is-unknown" title="${escapeHTML(unknownResetText(win.resets_at))}">—</span>`;
   const soon = exact && win.resets_at - Date.now() / 1000 < 3600 ? ' resets-soon' : '';
+  // A seat paid by use (Claude Enterprise) is limited by money: the row says
+  // how much of the month's limit is spent, or only what was spent when the
+  // organization set no limit.
+  if (win.uncapped) {
+    return `
+    <div class="qrow is-money is-uncapped" data-quota-window="${escapeHTML(win.label)}" style="--provider-color:${color}">
+      <div class="win-label">${escapeHTML(label)}<small class="win-money"><span class="win-infinity" aria-hidden="true">∞</span> No limit</small></div>
+      <div class="win-pct"><strong>${escapeHTML(moneyText(win.spent || 0, win.currency))}</strong><span>spent</span></div>
+      <div class="win-bar"><div class="bar" role="img" aria-label="${escapeHTML(label)}: no spending limit"><div class="fill is-infinite"></div></div></div>
+      ${reset}
+    </div>`;
+  }
+  const money = win.limit > 0 ? `<small class="win-money">${escapeHTML(moneyLine(win))}</small>` : '';
   return `
-    <div class="qrow ${quotaLevel(left)}${soon}" data-quota-window="${escapeHTML(win.label)}" style="--provider-color:${color}">
-      <div class="win-label">${escapeHTML(label)}</div>
+    <div class="qrow ${quotaLevel(left)}${soon}${money ? ' is-money' : ''}" data-quota-window="${escapeHTML(win.label)}" style="--provider-color:${color}">
+      <div class="win-label">${escapeHTML(label)}${money}</div>
       <div class="win-pct ${left <= 20 ? 'low-quota' : ''}"><strong>${left}%</strong><span>left</span></div>
       <div class="win-bar"><div class="bar" role="progressbar" aria-label="${escapeHTML(label)} quota remaining" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${left}">${fill}${hatch}${limitZoneHTML(win, limit)}</div></div>
       ${reset}
     </div>`;
+}
+
+// noWindowsText explains an account with no usage windows. An Enterprise or
+// Team seat Claude reports no spend limit for still works: Switcher just
+// cannot see how much of it is left.
+function noWindowsText(account) {
+  if (account.provider === 'claude' && account.usage?.available && ['enterprise', 'team'].includes(account.plan)) {
+    return 'Claude doesn’t report this seat’s spend limit. The account still works; Switcher just can’t show how much is left.';
+  }
+  return 'Usage unavailable right now.';
+}
+
+// moneyText writes an amount in its currency: $300, $0.22.
+function moneyText(amount, currency = 'USD') {
+  const whole = Math.abs(amount - Math.round(amount)) < 0.005;
+  try {
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency: currency || 'USD',
+      minimumFractionDigits: whole ? 0 : 2, maximumFractionDigits: 2 }).format(amount);
+  } catch {
+    return `${amount.toFixed(whole ? 0 : 2)} ${currency || ''}`.trim();
+  }
 }
 
 // windowName spells window names one way across providers: "5 hour"
@@ -690,9 +731,23 @@ const OTHER_MODELS_PREFIX = 'C/G ';
 // labelWidth sizes the name column of an account's quota rows to its longest
 // name, so "Premium Requests" gets the room it needs and every row of the
 // card still lines up. Names that would still not fit wrap (style.css).
-function labelWidth(labels) {
-  const longest = Math.max(0, ...labels.map(l => String(l).length));
-  return `${Math.min(180, Math.max(96, Math.ceil(longest * 7.9)))}px`;
+function labelWidth(labels, amounts = []) {
+  const longest = Math.max(0, ...labels.map(l => String(l).length * 7.9), ...amounts.map(a => String(a).length * 6.6));
+  return `${Math.min(180, Math.max(96, Math.ceil(longest)))}px`;
+}
+
+// valueWidth sizes the percent column: 112px, or wide enough for a
+// no-limit seat's spend ("$12.50 spent") in the big figure's size, so the
+// amount never runs into its word.
+function valueWidth(windows) {
+  const longest = Math.max(0, ...windows.filter(w => w.uncapped).map(w => moneyText(w.spent || 0, w.currency).length));
+  return `${longest ? Math.max(112, Math.ceil(longest * 16 + 48)) : 112}px`;
+}
+
+// moneyLine is a money window's "$0.22 of $300", or '' for other windows.
+function moneyLine(win) {
+  if (win.uncapped) return '∞ No limit';
+  return win.limit > 0 ? `${moneyText(win.spent || 0, win.currency)} of ${moneyText(win.limit, win.currency)}` : '';
 }
 
 // quota becomes a grid: a column for Gemini and one for Claude & GPT, a row
@@ -701,7 +756,7 @@ function windowsHTML(account) {
   const windows = account.usage.windows;
   const others = windows.filter(w => String(w.label).startsWith(OTHER_MODELS_PREFIX));
   if (account.provider !== 'antigravity' || !others.length) {
-    return `<div class="windows" style="--label-w:${labelWidth(windows.map(w => w.label))}">${windows.map(w => windowHTML(w, account.provider, account.usage_limit)).join('')}</div>`;
+    return `<div class="windows" style="--label-w:${labelWidth(windows.map(w => w.label), windows.map(moneyLine))};--pct-w:${valueWidth(windows)}">${windows.map(w => windowHTML(w, account.provider, account.usage_limit)).join('')}</div>`;
   }
   const rowName = label => {
     const bare = String(label).replace(OTHER_MODELS_PREFIX, '');
@@ -744,7 +799,7 @@ function accountHTML(account) {
       ? 'Syncing quota via <code>agy</code>… Switcher refreshes automatically every few minutes using the official <code>agy</code> CLI with zero Google OAuth.'
       : 'No quota synced yet. Click Refresh to sync via <code>agy</code>, or check that <code>agy</code> is installed and signed in.'}</div>`;
   } else if (account.usage) {
-    windows = `<div class="unknown">Usage unavailable right now.</div>`;
+    windows = `<div class="unknown">${noWindowsText(account)}</div>`;
   } else {
     windows = '';
   }
@@ -878,7 +933,7 @@ function compactAccountHTML(account) {
       ? `<p class="compact-unknown">${localSyncPending
           ? 'Syncing quota via <code>agy</code>… refreshes automatically with zero Google OAuth.'
           : 'No quota synced yet — click Sync via agy.'}</p>`
-      : `<p class="compact-unknown">${health.condition === 'checking' ? 'Checking usage…' : health.condition === 'needs_relogin' ? 'Relogin needed to check usage.' : 'Usage unavailable right now.'}</p>`;
+      : `<p class="compact-unknown">${health.condition === 'checking' ? 'Checking usage…' : health.condition === 'needs_relogin' ? 'Relogin needed to check usage.' : noWindowsText(account)}</p>`;
   return `
     <div class="account compact-card ${isActive ? 'active' : ''}${localAGY ? ' local-agy-account' : ''}" data-id="${escapeHTML(account.id)}">
       <div class="compact-card-head">
@@ -1254,7 +1309,7 @@ function agentSkillHTML(skill) {
 // are handed back to their providers.
 function remoteBannerHTML() {
   // Handed back, this computer uses no host: the hand-back banner says so.
-  return handbackBannerHTML(data.handed_back) + (data.handed_back ? '' : hostBannerHTML(data.remote, data.platform));
+  return handbackBannerHTML(data.handed_back) + (data.handed_back ? '' : hostBannerHTML(data.remote, data.platform, (data.accounts || []).length));
 }
 
 function antigravityLocalEmptyHTML(agLocal, oauthCount = 0) {
@@ -1588,13 +1643,17 @@ document.getElementById('update-slot').addEventListener('click', async (event) =
   const updateBtn = event.target.closest('button[data-act="install-update"]');
   if (updateBtn && !updateBtn.disabled) runUpdateFlow(updateBtn);
   if (event.target.closest('[data-open-settings]')) setPage('settings');
+  if (event.target.closest('[data-banner-add]')) {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    document.getElementById('add-provider')?.click();
+  }
   const useHost = event.target.closest('button[data-use-host]');
   if (useHost && !useHost.disabled) {
     useHost.disabled = true;
     const enabled = useHost.dataset.useHost === 'on';
     try {
       await api('/api/remote/use-host', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) });
-      toast(enabled ? 'Using the other Switcher\'s accounts again' : `Working on this ${machineWord(data.platform)}'s own accounts`);
+      toast(enabled ? `Using ${data.remote?.host || 'the other Switcher'}’s accounts again` : `Working on this ${machineWord(data.platform)}'s own accounts`);
       await refreshState();
     } catch (err) {
       toast(err.message);
@@ -3043,8 +3102,9 @@ setPage = function (page) {
   document.getElementById('load-page').hidden = page !== 'load';
   loadPage.setActive(page === 'load');
   // The load page keeps its link, so a reload stays on it.
-  if (page === 'load' && globalThis.location?.hash !== '#load') history.replaceState(null, '', '#load');
-  if (page !== 'load' && globalThis.location?.hash === '#load') history.replaceState(null, '', location.pathname + location.search);
+  const onLoadLink = /^#load(\/[a-z0-9]+)?$/.test(globalThis.location?.hash || '');
+  if (page === 'load' && !onLoadLink) history.replaceState(null, '', '#load');
+  if (page !== 'load' && onLoadLink) history.replaceState(null, '', location.pathname + location.search);
   // Insights keeps its link too.
   if (page === 'insights' && globalThis.location?.hash !== '#insights') history.replaceState(null, '', '#insights');
   if (page !== 'insights' && globalThis.location?.hash === '#insights') history.replaceState(null, '', location.pathname + location.search);
@@ -3336,7 +3396,8 @@ async function renderSettings() {
             </div>
           </div>
         </div>
-      </div>`,
+      </div>
+      <div class="settings-card menu-load-card" id="menu-load-settings" aria-live="off"></div>`,
     switching: `
       <div class="settings-card set-ladder-card">
         <div class="set-card-head"><h3>When an account runs out</h3><p class="settings-sub">When the account in use runs out, Switcher goes down this list.</p></div>
@@ -3641,6 +3702,17 @@ async function renderSettings() {
     }
   });
 
+  const menuLoadRoot = settingsPage.querySelector('#menu-load-settings');
+  if (menuLoadRoot) {
+    mountMenuLoad(menuLoadRoot, {
+      api, toast, platform: data.platform,
+      save: async body => {
+        const res = await fetchWithCSRF('/api/settings', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || 'Could not save setting');
+      },
+    });
+  }
+
   const usageBars = settingsPage.querySelector('#menu-usage-bars');
   usageBars?.addEventListener('change', async () => {
     try {
@@ -3829,12 +3901,12 @@ async function renderSettings() {
 }
 
 if (location.hash === '#settings' || location.hash.startsWith('#settings/')) setPage('settings');
-if (location.hash === '#load') setPage('load');
+if (isLoadHash(location.hash)) { loadPage.show(loadHashID(location.hash)); setPage('load'); }
 if (location.hash === '#insights') setPage('insights');
 // Links such as #settings/desktop open that section; #load the load page,
 // #insights the Insights page.
 window.addEventListener('hashchange', () => {
-  if (location.hash === '#load') { setPage('load'); return; }
+  if (isLoadHash(location.hash)) { loadPage.show(loadHashID(location.hash)); setPage('load'); return; }
   if (location.hash === '#insights') { setPage('insights'); return; }
   const id = (location.hash.match(/^#settings\/([a-z]+)$/) || [])[1];
   if (!id) return;

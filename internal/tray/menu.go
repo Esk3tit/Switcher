@@ -76,7 +76,9 @@ func Build(st State, status Status, now time.Time) []Item {
 		case r.Role == "client" && r.Connected:
 			items = append(items, label("Using the accounts of "+r.Host))
 		case r.Role == "client":
-			items = append(items, label("Can't reach "+r.Host+"; requests fail until it is back"))
+			items = append(items, label("Can't reach "+r.Host+"; switching to this computer's accounts soon"))
+		case r.Role == "local" && r.Away:
+			items = append(items, label(r.Host+" isn't answering; using this computer's accounts until it is back"))
 		case r.Role == "local":
 			items = append(items, label("Paired with "+r.Host+", using this computer's accounts"))
 		}
@@ -314,14 +316,46 @@ func limitsMenu(st State) (Item, bool) {
 func usageLine(w Window, bars bool, now float64) string {
 	left := percentLeft(w)
 	line := w.Label + ": "
-	if bars {
-		line += bar(left) + " "
+	spent := 0.0
+	if w.Spent != nil {
+		spent = *w.Spent
 	}
-	line += fmt.Sprintf("%d%% left", left)
+	switch {
+	case w.Uncapped:
+		// No spending limit: a full bar, and the month's spend.
+		if bars {
+			line += bar(100) + " "
+		}
+		line += "∞ " + money(spent, w.Currency) + " spent"
+	default:
+		if bars {
+			line += bar(left) + " "
+		}
+		line += fmt.Sprintf("%d%% left", left)
+		if w.Limit > 0 {
+			line += " · " + money(spent, w.Currency)
+		}
+	}
 	if w.ResetsAt > now {
 		line += " · ↻ " + countdown(w.ResetsAt-now)
 	}
 	return line
+}
+
+// money writes an amount short, as the Mac menu does: $12.50, $8,412.
+func money(amount float64, currency string) string {
+	symbol := "$"
+	if currency != "" && currency != "USD" {
+		symbol = currency + " "
+	}
+	if amount < 100 && math.Abs(amount-math.Round(amount)) >= 0.005 {
+		return symbol + fmt.Sprintf("%.2f", amount)
+	}
+	whole := fmt.Sprintf("%d", int64(math.Round(amount)))
+	for i := len(whole) - 3; i > 0; i -= 3 {
+		whole = whole[:i] + "," + whole[i:]
+	}
+	return symbol + whole
 }
 
 // percentLeft turns the used share around and rounds it, as the Mac menu
