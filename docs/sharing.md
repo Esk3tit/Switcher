@@ -138,6 +138,14 @@ is at the other end when pairing without a code.
   the host, since that is where the work runs, and opens the Load page with
   what is using the host, by app (program names only). Working without the
   host, it shows this Mac's again.
+- Every computer shares its load: each one paired with the host sends its
+  CPU, memory and GPU reading to the host, so the Load page on any of them
+  shows all of them, and what is using each, by app. Settings → General →
+  **Load in the menu bar** chooses which computers this one's menu bar
+  shows, and how: rings, one row each, or the busiest reading of all. Each
+  computer keeps its own choice. A computer that stops sending (asleep,
+  offline) shows when it was last seen. Every computer needs Switcher 1.52
+  or later for this.
 - The skill for AI agents can be set up on both computers from the client:
   Settings → Command line & tools shows each and **Install on both**, and
   `switcher skill install` on the client installs it on both (`--on here` or
@@ -182,16 +190,24 @@ returns the client to its own accounts.
 
 ## When the host stops working
 
-If the host is down or unreachable, the client does not have to unpair. Turn
-off **Use the accounts of &lt;host&gt;** (Settings → Share between Macs, the
-**Work without it** button on the Accounts tab, the menu bar's Advanced
-submenu, the tray, or `switcher use-host off`). The client then does everything itself: its own
-accounts and usage checks, and Codex, Claude Code and Claude Desktop routed
-with its own accounts. Nothing is sent to the host. The pairing stays, also
-across restarts; turn the switch back on (or `switcher use-host on`) to use
-the host again. While paired, sharing onward stays off either way. A
-computer whose tools are handed back to their providers uses no host:
-setting Switcher up again uses it again.
+The client carries on by itself. When the host has not answered for about
+30 seconds (asleep, shut down, or off the network), the client switches to
+its own accounts: its own usage checks, and Codex, Claude Code and Claude
+Desktop routed with its own accounts. The Accounts tab, the menu bar and the
+tray say so. Meanwhile the client checks the host every 15 seconds and uses
+it again by itself once it answers twice in a row; **Try &lt;host&gt; now**
+checks at once. Nothing is copied from the host: its accounts and their
+tokens stay there, so a client with no accounts of its own offers **Add
+account** to keep working in the meantime.
+
+To stop using the host on purpose, turn off **Use the accounts of
+&lt;host&gt;** (Settings → Share between Macs, the menu bar's Advanced
+submenu, the tray, or `switcher use-host off`). The client then works with
+its own accounts until you turn it back on (or `switcher use-host on`), and
+does not go back to the host by itself. The pairing stays either way, also
+across restarts. While paired, sharing onward stays off. A computer whose
+tools are handed back to their providers uses no host: setting Switcher up
+again uses it again.
 
 ## Updating the host
 
@@ -235,7 +251,8 @@ judged by the upstream release it is built on, which it reports too.
   account views and actions, adding or relogining accounts (never importing
   the host's local CLI keychain login or removing accounts), waiting for the
   accounts to change, provider proxies, the hub, Claude inference, updating
-  the host, its load reading, installing or removing its skill for AI agents
+  the host, its load reading, sending its own and reading the other paired
+  computers', installing or removing its skill for AI agents
   (always the host's own release's text) and dropping their own pairing,
   which a client does when it disconnects or switches to another host. The
   client validates any OAuth or device-verification URL the host returns

@@ -3,12 +3,15 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"log"
@@ -97,10 +100,15 @@ type API struct {
 	Home            string
 	ClaudeConfigDir string
 	// Load measures how busy this computer is; nil answers no readings.
-	Load     *sysload.Sampler
-	Usage    *usage.Service
-	Settings *settings.Store
-	Port     int
+	Load *sysload.Sampler
+	// fleet is, on a host, each paired computer's last load reading;
+	// loadWantsApps says, on a paired computer, that the host asked for
+	// its apps with its next reading.
+	fleet         fleetLoads
+	loadWantsApps atomic.Bool
+	Usage         *usage.Service
+	Settings      *settings.Store
+	Port          int
 	// RemoteHost shares this Switcher's accounts with paired devices;
 	// RemoteClient uses another Switcher's. Either may be nil.
 	RemoteHost   *remote.Host
@@ -149,6 +157,9 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/state/changes", a.handleStateChanges)
 	mux.HandleFunc("GET /api/system", a.handleSystem)
 	mux.HandleFunc("GET /api/system/apps", a.handleSystemApps)
+	mux.HandleFunc("GET /api/system/fleet", a.handleFleet)
+	mux.HandleFunc("GET /api/system/fleet/apps", a.handleFleetApps)
+	mux.HandleFunc("PUT /api/system/device", a.handleLoadDevice)
 	mux.HandleFunc("GET /api/agent-skill", a.handleAgentSkill)
 	mux.HandleFunc("POST /api/agent-skill", a.handleAgentSkill)
 	a.registerRemoteRoutes(mux)
@@ -835,8 +846,16 @@ func (a *API) LocalStateFields(r *http.Request) map[string]any {
 	// A paired Switcher working on its own says so; while it uses the host,
 	// the remote client's state merge replaces this with the host's view.
 	if a.RemoteClient != nil {
-		if status := a.RemoteClient.Status(); status.Connected && status.LocalOnly {
-			fields["remote"] = map[string]any{"role": "local", "host": status.HostName}
+		if status := a.RemoteClient.Status(); status.Connected && (status.LocalOnly || status.Away) {
+			remote := map[string]any{"role": "local", "host": status.HostName}
+			if status.Away {
+				// The host stopped answering: this computer works with its
+				// own accounts until the host answers again, by itself.
+				remote["away"] = true
+				remote["away_since"] = status.AwaySince.Unix()
+				remote["checked_at"] = status.CheckedAt.Unix()
+			}
+			fields["remote"] = remote
 		}
 	}
 	// Only local browsers receive the independent management key. Devices
@@ -1239,10 +1258,39 @@ func (a *API) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		AutoUseReset           *bool   `json:"auto_use_reset"`
 		AutoSwitchClaude       *bool   `json:"auto_switch_claude"`
 		AntigravityMode        *string `json:"antigravity_mode"`
+		// MenuLoad's machines: absent keeps them, null shows the computer
+		// doing the work, a list shows those.
+		MenuLoad *struct {
+			Machines json.RawMessage `json:"machines"`
+			Layout   *string         `json:"layout"`
+		} `json:"menu_load"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 		return
+	}
+	var menuMachines []string
+	menuAuto := false
+	if body.MenuLoad != nil {
+		if body.MenuLoad.Layout != nil && !sysload.ValidLayout(*body.MenuLoad.Layout) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "menu_load.layout must be auto, rings, rows or peak"})
+			return
+		}
+		switch raw := bytes.TrimSpace(body.MenuLoad.Machines); {
+		case len(raw) == 0:
+		case string(raw) == "null":
+			menuAuto = true
+		default:
+			if err := json.Unmarshal(raw, &menuMachines); err != nil || len(menuMachines) > sysload.MaxMenuMachines ||
+				slices.ContainsFunc(menuMachines, func(id string) bool { return !sysload.ValidMachineID(id) }) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "menu_load.machines must list computers by id"})
+				return
+			}
+			menuMachines = slices.Compact(slices.Sorted(slices.Values(menuMachines)))
+			if menuMachines == nil {
+				menuMachines = []string{}
+			}
+		}
 	}
 	var normalizedAGMode string
 	if body.AntigravityMode != nil {
@@ -1295,6 +1343,22 @@ func (a *API) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		}
 		if normalizedAGMode != "" {
 			st.AntigravityMode = normalizedAGMode
+		}
+		if body.MenuLoad != nil {
+			choice := settings.MenuLoad{Layout: sysload.LayoutAuto}
+			if st.MenuLoad != nil {
+				choice = *st.MenuLoad
+			}
+			if body.MenuLoad.Layout != nil {
+				choice.Layout = *body.MenuLoad.Layout
+			}
+			switch {
+			case menuAuto:
+				choice.Machines = nil
+			case menuMachines != nil:
+				choice.Machines = menuMachines
+			}
+			st.MenuLoad = &choice
 		}
 		return nil
 	})
