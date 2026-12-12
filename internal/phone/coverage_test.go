@@ -108,6 +108,7 @@ var stateKeysNotOnPhone = map[string]string{
 	"awake":                   "keep awake is a setting of the computer, there or with switcher awake",
 	"autostart":               "the app's settings stay on the computer",
 	"hub_management_key":      "a secret only this computer's own browser gets",
+	"upstream_version":        "the fork's upstream release, for comparing a host's version with upstream's; updating happens on the computer",
 }
 
 // accountFieldsNotOnPhone are the parts of an account the phone does not get.
