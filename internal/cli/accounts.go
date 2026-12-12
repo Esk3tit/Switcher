@@ -38,8 +38,13 @@ type Account struct {
 	// (Claude): "off", "fable", "weekly" or "both".
 	AutoFableReset string `json:"auto_fable_reset,omitempty"`
 	// Inactive: kept, but hidden from the menu bar and never checked or used.
-	Inactive  bool `json:"inactive,omitempty"`
-	nextReset string
+	Inactive bool `json:"inactive,omitempty"`
+	// AutoUseReset is whether Switcher spends a banked reset by itself:
+	// "on", "off" or "global" (the auto_use_reset setting decides);
+	// AutoUseResetEffective is what that comes to.
+	AutoUseReset          string `json:"auto_use_reset,omitempty"`
+	AutoUseResetEffective bool   `json:"auto_use_reset_effective,omitempty"`
+	nextReset             string
 	// loginKept: Claude Code is signed in with this account, but its requests
 	// use the selected one.
 	loginKept bool
@@ -59,6 +64,13 @@ type Window struct {
 	Label       string  `json:"label"`
 	UsedPercent float64 `json:"used_percent"`
 	ResetsAt    int64   `json:"resets_at,omitempty"`
+	// A window measured in money, such as a Claude Enterprise or Team
+	// seat's monthly spend limit: Spent and Limit in Currency's units.
+	// Uncapped means no limit is set, so UsedPercent says nothing.
+	Spent    *float64 `json:"spent,omitempty"`
+	Limit    float64  `json:"limit,omitempty"`
+	Currency string   `json:"currency,omitempty"`
+	Uncapped bool     `json:"uncapped,omitempty"`
 }
 
 type serverState struct {
@@ -106,12 +118,15 @@ type apiAccount struct {
 	PaidThrough    int64  `json:"paid_through"`
 	AutoFableReset string `json:"auto_fable_reset"`
 	Inactive       bool   `json:"inactive"`
+	AutoUseReset   string `json:"auto_use_reset"`
+	AutoUseResetOn bool   `json:"auto_use_reset_effective"`
 }
 
 func (a apiAccount) account() Account {
 	account := Account{ID: a.ID, Provider: a.Provider, Email: a.Email, Plan: a.Plan, Active: a.Active, ClaudeCode: a.NativeActive, loginKept: a.NativeActive && !a.NativeSwitch, Usage: []Window{},
 		UsageLimit: a.UsageLimit, AtLimit: a.AtLimit && a.UsageLimit > 0,
-		EndDate: a.EndDate, Ending: a.Ending && a.EndDate != "", PaidThrough: a.PaidThrough, AutoFableReset: a.AutoFableReset, Inactive: a.Inactive}
+		EndDate: a.EndDate, Ending: a.Ending && a.EndDate != "", PaidThrough: a.PaidThrough, AutoFableReset: a.AutoFableReset, Inactive: a.Inactive,
+		AutoUseReset: a.AutoUseReset, AutoUseResetEffective: a.AutoUseResetOn}
 	if a.Usage != nil && a.Usage.Windows != nil {
 		account.Usage = a.Usage.Windows
 	}
@@ -216,9 +231,29 @@ func resolve(ref string, accounts []Account) (Account, error) {
 func usageText(windows []Window) string {
 	parts := make([]string, 0, len(windows))
 	for _, w := range windows {
-		parts = append(parts, fmt.Sprintf("%s %.0f%% left", w.Label, max(0, 100-w.UsedPercent)))
+		spent := 0.0
+		if w.Spent != nil {
+			spent = *w.Spent
+		}
+		switch {
+		case w.Uncapped:
+			parts = append(parts, fmt.Sprintf("%s %s spent, no limit", w.Label, money(spent, w.Currency)))
+		case w.Limit > 0:
+			parts = append(parts, fmt.Sprintf("%s %.0f%% left (%s of %s spent)", w.Label, max(0, 100-w.UsedPercent), money(spent, w.Currency), money(w.Limit, w.Currency)))
+		default:
+			parts = append(parts, fmt.Sprintf("%s %.0f%% left", w.Label, max(0, 100-w.UsedPercent)))
+		}
 	}
 	return strings.Join(parts, "  ")
+}
+
+// money writes an amount in its currency, as $12.50 for dollars.
+func money(amount float64, currency string) string {
+	symbols := map[string]string{"": "$", "USD": "$", "EUR": "€", "GBP": "£"}
+	if sym, ok := symbols[strings.ToUpper(currency)]; ok {
+		return fmt.Sprintf("%s%.2f", sym, amount)
+	}
+	return fmt.Sprintf("%.2f %s", amount, strings.ToUpper(currency))
 }
 
 func healthText(condition string) string {
