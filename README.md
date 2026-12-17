@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Esk3tit/Switcher/releases/latest/download/Install-Switcher.dmg"><strong>Download for macOS</strong></a>
+  <a href="https://github.com/esk3labs/Switcher/releases/latest/download/Install-Switcher.dmg"><strong>Download for macOS</strong></a>
   &nbsp;·&nbsp; <a href="docs/linux.md">Linux</a>
   &nbsp;·&nbsp; <a href="#command-line">Command line</a>
   &nbsp;·&nbsp; <a href="docs/details.md">Details</a>
@@ -114,13 +114,13 @@ blurred until you hover.
 ## Install
 
 **Mac:** download
-[Install Switcher](https://github.com/Esk3tit/Switcher/releases/latest/download/Install-Switcher.dmg),
+[Install Switcher](https://github.com/esk3labs/Switcher/releases/latest/download/Install-Switcher.dmg),
 double-click **Install Switcher**, then follow its window: macOS asks you to
 approve it once in **Privacy & Security** because Switcher is free and not
 notarized. **Terminal, or Linux:**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Esk3tit/Switcher/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/esk3labs/Switcher/main/install.sh | sh
 ```
 
 Updates install themselves from the menu or the dashboard. macOS 13+ and

@@ -12,7 +12,7 @@ package fork
 import "strings"
 
 // Repo is the GitHub slug the fork's releases live in.
-const Repo = "Esk3tit/Switcher"
+const Repo = "esk3labs/Switcher"
 
 // TagPrefix starts every fork release tag: fork-v1.0.0 is release 1.0.0.
 // The fork's repository carries upstream's own vX.Y.Z tags, which the fork's

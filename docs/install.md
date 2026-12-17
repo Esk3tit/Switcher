@@ -3,7 +3,7 @@
 ## On a Mac
 
 Download
-[Install Switcher](https://github.com/Esk3tit/Switcher/releases/latest/download/Install-Switcher.dmg),
+[Install Switcher](https://github.com/esk3labs/Switcher/releases/latest/download/Install-Switcher.dmg),
 open it, and do what its window shows:
 
 1. Double-click **Install Switcher**. macOS says it can't check the app:
@@ -40,7 +40,7 @@ signed `SHA256SUMS` if you want to check it yourself
 ## From Terminal, or over SSH
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Esk3tit/Switcher/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/esk3labs/Switcher/main/install.sh | sh
 ```
 
 The script installs the latest release into Applications, adds the

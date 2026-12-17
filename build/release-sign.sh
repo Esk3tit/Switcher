@@ -28,7 +28,7 @@
 set -eu
 
 # The fork whose releases this signs: internal/fork.Repo.
-repo=Esk3tit/Switcher
+repo=esk3labs/Switcher
 workflow=$repo/.github/workflows/release.yml
 key=${SWITCHER_RELEASE_KEY:-$HOME/.config/switcher-release/fork-1}
 

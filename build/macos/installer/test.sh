@@ -133,7 +133,7 @@ bounded 180 "the switch of release line" "$exe" --install-test "$apps" "$home" "
 cat "$work/line.log"
 grep -q '"relation":"update"' "$work/line.log" || fail "another line's Switcher was not seen as older"
 check_install
-[ "$(/usr/libexec/PlistBuddy -c 'Print :SwitcherReleaseRepo' "$apps/Switcher.app/Contents/Info.plist")" = Esk3tit/Switcher ] || fail "the installed app names no release repository"
+[ "$(/usr/libexec/PlistBuddy -c 'Print :SwitcherReleaseRepo' "$apps/Switcher.app/Contents/Info.plist")" = esk3labs/Switcher ] || fail "the installed app names no release repository"
 
 echo "installer test: another app called Switcher.app is left alone"
 other="$work/Other"
