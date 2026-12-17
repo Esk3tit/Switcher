@@ -250,13 +250,19 @@ on`), `menu_usage_bars`,
   no record, so run `switcher setup codex --remove-legacy --json`, then
   `switcher setup codex --json`. Then tell the user to restart Codex and
   T3 Code. With `condition` `not_selected` or `other_provider` the user chose
-  another provider in Codex's config: Codex is not using Switcher, so its
-  login prompt is that provider's, and `switcher setup codex` would take the
-  choice over. Leave it, unless the user asks for Codex to use Switcher
-  again (`switcher setup codex --reselect --json` for a recorded entry, or
-  `--remove-legacy` then `switcher setup codex` for one without a record)
-  or only to clean up (`switcher setup codex --remove-legacy --json`, which
-  keeps their choice). With `condition: "pending"` a change was
+  another provider in Codex's config, or removed its provider line: Codex is
+  not using Switcher, so its login prompt is that provider's, and
+  `switcher setup codex` would take the choice over. Leave it unless the
+  user asks, and then run only what the status offers, never an action it
+  does not list: `install_action: "reselect"` is
+  `switcher setup codex --reselect --json` (Codex uses Switcher again);
+  `restore_action: "restore"` is `switcher setup codex --undo --json`
+  (Switcher's entry goes, the rest stays; with no `install_action` it is the
+  only offer, and `switcher setup codex --json` afterwards reconnects Codex
+  only if the user asked for that); `restore_action: "remove_legacy"` is
+  `switcher setup codex --remove-legacy --json` (keeps their choice; follow
+  it with `switcher setup codex --json` only if they asked for Switcher).
+  With `condition: "pending"` a change was
   interrupted: finish it the way it was going, by `pending_operation`:
   `restore` (an undo) with `switcher setup codex --undo --json`, `reselect`
   with `switcher setup codex --reselect --json`, `install` or `update` with

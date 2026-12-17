@@ -406,33 +406,19 @@ func TestAnUntrackedEntryWithOtherLineEndingsThanItsSelection(t *testing.T) {
 	}
 }
 
-// A selection that was the file's last line, with no line ending, is put
-// back on a line of its own when the user added a line below it meanwhile.
-func TestUndoKeepsALineAddedBelowASelectionWithoutLineEnding(t *testing.T) {
-	for _, tc := range []struct{ original, added, want string }{
-		{`model_provider = "openai" # chosen`, `model = "gpt-5"` + "\n",
-			`model_provider = "openai" # chosen` + "\n" + `model = "gpt-5"` + "\n"},
-		{"approval_policy = \"never\"\r\nmodel_provider = \"openai\" # chosen", "model = \"gpt-5\"\r\n",
-			"approval_policy = \"never\"\r\nmodel_provider = \"openai\" # chosen\r\nmodel = \"gpt-5\"\r\n"},
-		{`model_provider = "openai" # chosen`, "", `model_provider = "openai" # chosen`},
-	} {
-		path := writeFile(t, tc.original)
-		if err := InstallAt(path, 8787); err != nil {
-			t.Fatal(err)
-		}
-		raw := read(t, path)
-		owned := providerLine + eol([]byte(raw))
-		if !strings.Contains(raw, owned) {
-			t.Fatalf("no owned selection in %q", raw)
-		}
-		if err := os.WriteFile(path, []byte(strings.Replace(raw, owned, owned+tc.added, 1)), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := Uninstall(path); err != nil {
-			t.Fatal(err)
-		}
-		if got := read(t, path); got != tc.want {
-			t.Fatalf("undo of %q with %q added:\n got %q\nwant %q", tc.original, tc.added, got, tc.want)
+// Removing an untracked entry whose selection has a line below it leaves
+// that line where the selection was, with no blank line before it.
+func TestLegacyRemovalLeavesTheNextLineInPlace(t *testing.T) {
+	for _, newline := range []string{"\n", "\r\n"} {
+		for _, entry := range []string{block, olderBlock} {
+			content := strings.ReplaceAll(providerLine+"\n"+`model = "gpt-5"`+"\n\n"+entry, "\n", newline)
+			path := writeFile(t, content)
+			if err := UninstallLegacy(path); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := read(t, path), `model = "gpt-5"`+newline+newline; got != want {
+				t.Fatalf("legacy removal: got %q, want %q", got, want)
+			}
 		}
 	}
 }

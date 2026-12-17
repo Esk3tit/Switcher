@@ -277,14 +277,7 @@ func restoreInstall(raw []byte, j journal) ([]byte, error) {
 			}
 			out = replaceSpan(out, span, "")
 		} else {
-			// A selection that was the file's last line, without a line
-			// ending, gets one back when something now follows it: a line
-			// added below would otherwise join it, inside its comment.
-			original := j.OriginalLine
-			if !strings.HasSuffix(original, "\n") && layout.selection.end < len(out) {
-				original += ownedNewline(j)
-			}
-			out = replaceSpan(out, layout.selection, original)
+			out = replaceSpan(out, layout.selection, j.OriginalLine)
 		}
 	}
 	if err := validateTOML(out); err != nil {

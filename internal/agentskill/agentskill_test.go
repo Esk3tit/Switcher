@@ -194,6 +194,9 @@ func TestTheSkillKeepsTheUsersCodexChoice(t *testing.T) {
 		"`switcher setup codex` would take the choice over",
 		"`restore` (an undo) with `switcher setup codex --undo --json`",
 		"`reselect` with `switcher setup codex --reselect --json`",
+		"run only what the status offers, never an action it does not list",
+		"`install_action: \"reselect\"` is `switcher setup codex --reselect --json`",
+		"`restore_action: \"restore\"` is `switcher setup codex --undo --json`",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the skill lacks %q", want)
