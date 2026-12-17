@@ -43,6 +43,9 @@ func checkAt(path string, port int) (Status, error) {
 // interrupted change on record.
 func Recover(path string, port int) (Outcome, error) {
 	status, err := checkAt(path, port)
+	if path == "" {
+		return status.Outcome, err
+	}
 	// Without a record there is nothing to do, so not even a lock is left.
 	if _, missing := os.Lstat(filepath.Join(filepath.Dir(path), journalName)); errors.Is(missing, os.ErrNotExist) {
 		return status.Outcome, err

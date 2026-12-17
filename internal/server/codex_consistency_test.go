@@ -16,7 +16,7 @@ import (
 )
 
 func TestCodexSetupDuringHandBack(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
+	path := filepath.Join(codexTempDir(t), "config.toml")
 	setUp(t, path, "model_provider = \"local\"\n")
 	paused, resume := make(chan struct{}), make(chan struct{})
 	sharing := handback.Funcs{OnFunc: func() bool { return true }, SetFunc: func(on bool) error {
@@ -27,7 +27,7 @@ func TestCodexSetupDuringHandBack(t *testing.T) {
 		return nil
 	}}
 	a, url := codexAPI(t, path)
-	a.Handback = handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(path, 8787), Sharing: sharing})
+	a.Handback = handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(path, 8787, nil), Sharing: sharing})
 	done := make(chan error, 1)
 	go func() { _, err := a.Handback.HandBack(context.Background()); done <- err }()
 	select {
@@ -38,18 +38,21 @@ func TestCodexSetupDuringHandBack(t *testing.T) {
 	if st := a.codexStatus(); st.Condition != "busy" || len(st.Offers) != 0 {
 		t.Errorf("during hand-back: %+v", st)
 	}
-	for _, flag := range []string{"", "--reselect"} {
+	for _, flag := range []string{"", "--reselect", "--test"} {
 		args := []string{"setup", "codex"}
 		if flag != "" {
 			args = append(args, flag)
 		}
-		if code, out, _ := runCLI(t, url, args...); code == 0 {
+		if code, out, e := runCLI(t, url, args...); code == 0 || !strings.Contains(e, setupBusy) {
 			t.Errorf("%v during hand-back succeeded: %s", args, out)
 		}
 	}
 	close(resume)
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+	if code, _, e := runCLI(t, url, "setup", "codex", "--test"); code == 0 || !strings.Contains(e, "handed back") {
+		t.Fatalf("probe: %d %s", code, e)
 	}
 	if st := codexcfg.Check(path, 8787); !a.Handback.HandedBack() || st.Condition != "other_provider" {
 		t.Fatalf("after hand-back: %+v", st)
@@ -62,7 +65,7 @@ func TestCodexHandBackFileErrors(t *testing.T) {
 	}
 	for _, which := range []string{"read", "write"} {
 		t.Run(which, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := codexTempDir(t)
 			path := filepath.Join(dir, "config.toml")
 			writeConfig(t, path, "model_provider = \"local\"\n")
 			if which == "write" {
@@ -86,14 +89,14 @@ func TestCodexHandBackFileErrors(t *testing.T) {
 func TestCodexSelectionFacts(t *testing.T) {
 	for _, which := range []string{"commented address", "moved home", "empty provider"} {
 		t.Run(which, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := codexTempDir(t)
 			path := filepath.Join(dir, "config.toml")
 			setUp(t, path, "model_provider = \"\"\n")
 			switch which {
 			case "commented address":
 				replaceIn(t, path, "base_url =", "# base_url =")
 			case "moved home":
-				dest := filepath.Join(t.TempDir(), "moved")
+				dest := filepath.Join(codexTempDir(t), "moved")
 				if err := os.Rename(dir, dest); err != nil {
 					t.Fatal(err)
 				}
@@ -117,7 +120,7 @@ func TestCodexSelectionFacts(t *testing.T) {
 }
 
 func TestHandBackOffAfterRefusal(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
+	path := filepath.Join(codexTempDir(t), "config.toml")
 	writeConfig(t, path, "x = [")
 	_, url := codexAPI(t, path)
 	if code, _, _ := runCLI(t, url, "hand-back", "on", "--yes"); code == 0 {
@@ -170,7 +173,7 @@ func TestCodexOffersThroughCLI(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				fresh := func() (*API, string) {
-					path := filepath.Join(t.TempDir(), "config.toml")
+					path := filepath.Join(codexTempDir(t), "config.toml")
 					a, url := codexAPI(t, path)
 					if handedBack {
 						if _, err := a.Handback.HandBack(context.Background()); err != nil {
@@ -206,11 +209,15 @@ func TestCodexOffersThroughCLI(t *testing.T) {
 					if code != 0 || json.Unmarshal([]byte(out), &result) != nil {
 						t.Fatal(offer, out, e)
 					}
-					if got := codexConfiguration(t, url); !reflect.DeepEqual(result.Codex, got) {
+					if got := codexConfiguration(t, url); offer.Connects() && !reflect.DeepEqual(result.Codex, got) {
 						t.Fatalf("POST = %+v, GET = %+v", result.Codex, got)
 					}
 					var typed struct{ Codex codexcfg.Status }
-					if err := json.Unmarshal([]byte(out), &typed); err != nil || typed.Codex.Outcome != offer.Outcome {
+					want := offer.Outcome
+					if !offer.Connects() {
+						want.HandedBack = false
+					}
+					if err := json.Unmarshal([]byte(out), &typed); err != nil || typed.Codex.Outcome != want {
 						t.Fatalf("%+v produced %s (%v)", offer, out, err)
 					}
 				}

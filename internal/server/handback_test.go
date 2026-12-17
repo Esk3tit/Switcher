@@ -18,14 +18,14 @@ import (
 )
 
 func TestHandbackRoutesHandBackAndSetUpFromThisMachineOnly(t *testing.T) {
-	config := filepath.Join(t.TempDir(), "config.toml")
+	config := filepath.Join(codexTempDir(t), "config.toml")
 	if err := os.WriteFile(config, []byte(`model_provider = "openai"`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := codexcfg.InstallAt(config, 8787); err != nil {
 		t.Fatal(err)
 	}
-	api := &API{Handback: handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(config, 8787)})}
+	api := &API{Handback: handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(config, 8787, nil)})}
 	mux := http.NewServeMux()
 	api.registerHandbackRoutes(mux)
 
@@ -75,13 +75,13 @@ func (k keptAccounts) SetHandedBack(bool)                   {}
 // A set-up that stays handed back, because Codex's login could not be taken
 // back, is an error: the dashboard and tray must not say it is set up.
 func TestASetUpThatStaysHandedBackIsAConflict(t *testing.T) {
-	codexDir := t.TempDir()
+	codexDir := codexTempDir(t)
 	config := filepath.Join(codexDir, "config.toml")
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "handback.json"), []byte(`{"phase":"handed_back","since":"2026-11-01T12:00:00Z","codex_login":"codex-1"}`), 0o600)
 	os.WriteFile(codexcfg.AuthPath(config), []byte(`{"tokens":{"access_token":"a2","refresh_token":"codex-r2","account_id":"acct"}}`), 0o600)
 	account := store.Account{ID: "codex-1", Provider: "codex", Token: store.Token{AccessToken: "a", RefreshToken: "r", AccountID: "acct"}}
-	api := &API{Handback: handback.New(dir, handback.Deps{Codex: handback.CodexFiles(config, 8787), Accounts: keptAccounts{account}})}
+	api := &API{Handback: handback.New(dir, handback.Deps{Codex: handback.CodexFiles(config, 8787, nil), Accounts: keptAccounts{account}})}
 	mux := http.NewServeMux()
 	api.registerHandbackRoutes(mux)
 	w := phoneRequest(mux, http.MethodPost, "/api/handback", "127.0.0.1:5000", map[string]bool{"enabled": false})
@@ -102,8 +102,8 @@ func TestHandbackIsUnavailableWithoutAManager(t *testing.T) {
 // While handed back, neither sharing nor another Switcher can be turned on.
 func TestHandedBackRefusesSharingAndAHost(t *testing.T) {
 	dir := t.TempDir()
-	config := filepath.Join(t.TempDir(), "config.toml")
-	m := handback.New(dir, handback.Deps{Codex: handback.CodexFiles(config, 8787)})
+	config := filepath.Join(codexTempDir(t), "config.toml")
+	m := handback.New(dir, handback.Deps{Codex: handback.CodexFiles(config, 8787, nil)})
 	if _, err := m.HandBack(context.Background()); err != nil {
 		t.Fatal(err)
 	}

@@ -96,8 +96,8 @@ func init() {
 		{name: "phone", args: "[on|off|approve <code>|deny <id>|revoke <id> --yes]", summary: "Use Switcher from your phone over Tailscale", help: phoneHelp, run: runPhone},
 		{name: "desktop", args: "[connect|disconnect|restart --yes|sync --yes]", summary: "Route Claude Desktop through Switcher; sync: every account lists every Claude Code session", run: runDesktop},
 		{name: "install", args: "[--reselect]", summary: "Alias for setup codex", run: runInstall},
-		{name: "uninstall", args: "[--legacy-remove]", summary: "Undo Codex setup or remove an older entry", run: runUninstall},
-		{name: "setup", args: "[codex [--undo|--test|--reselect|--remove-legacy]]", summary: "Point CLI tools at Switcher", run: runSetup},
+		{name: "uninstall", args: "[--legacy-remove]", summary: "Undo Codex setup or remove an older entry", help: removalHelp, run: runUninstall},
+		{name: "setup", args: "[codex [--undo|--test|--reselect|--remove-legacy]]", summary: "Point CLI tools at Switcher", help: removalHelp, run: runSetup},
 		{name: "hand-back", args: "[on --yes|off]", summary: "Hand every tool back to its provider, or set Switcher up again", help: handBackHelp, run: runHandBack},
 		{name: "providers", args: "[order <p>...|hide <p>|show <p>]", summary: "Order the providers in the dashboard and menu bar, or hide one", help: providersHelp, run: runProviders},
 		{name: "antigravity", args: "[local on|off|sync|dismiss|mode local|oauth]", summary: "How Switcher reads Antigravity's quota: through agy, or by signing in", help: antigravityHelp, run: runAntigravity},
@@ -162,7 +162,11 @@ func Run(args []string, opt Options) int {
 	}
 	if c.json {
 		kind := map[int]string{exitFail: "failed", exitUsage: "usage", exitNotRunning: "not_running"}[code]
-		c.emit(map[string]any{"error": err.Error(), "code": kind})
+		if c.errorData == nil {
+			c.errorData = map[string]any{}
+		}
+		c.errorData["error"], c.errorData["code"] = err.Error(), kind
+		c.emit(c.errorData)
 	}
 	fmt.Fprintf(opt.Stderr, "switcher %s: %v\n", cmd.name, err)
 	if code == exitUsage {
@@ -230,11 +234,12 @@ func printCommandHelp(w io.Writer, cmd *command) {
 
 // ctx is one command's run: flags, output and the server client.
 type ctx struct {
-	opt  Options
-	json bool
-	url  string
-	out  io.Writer
-	cl   *client
+	opt       Options
+	json      bool
+	url       string
+	out       io.Writer
+	cl        *client
+	errorData map[string]any // structured read-back on a failed command
 }
 
 func newCtx(opt Options) *ctx {

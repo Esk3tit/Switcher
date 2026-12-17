@@ -61,7 +61,12 @@ type authFile struct {
 }
 
 // AuthPath is Codex's auth.json for the given config.toml.
-func AuthPath(configPath string) string { return filepath.Join(filepath.Dir(configPath), "auth.json") }
+func AuthPath(configPath string) string {
+	if configPath == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(configPath), "auth.json")
+}
 
 // AuthStore reads where Codex keeps its login. A missing or unreadable
 // setting is Codex's default, the file.
@@ -86,6 +91,9 @@ func AuthStore(configPath string) string {
 // ReadLogin inspects Codex's own login. A login kept in the keyring is not
 // read: Present is then true because Switcher cannot tell, and leaves it be.
 func ReadLogin(configPath string) (Login, error) {
+	if configPath == "" {
+		return Login{}, ErrNoCodex
+	}
 	login := Login{Store: AuthStore(configPath)}
 	if login.Store != "file" {
 		login.Present = true
@@ -126,6 +134,9 @@ var ErrNoCodex = errors.New("Codex has not run on this computer")
 
 // HasRun reports whether Codex has run here: its directory exists.
 func HasRun(configPath string) bool {
+	if configPath == "" {
+		return false
+	}
 	info, err := os.Lstat(filepath.Dir(configPath))
 	return err == nil && info.IsDir()
 }
@@ -135,6 +146,9 @@ func HasRun(configPath string) bool {
 // Codex's directory: a login nobody uses would only rotate alongside
 // Switcher's copy once Codex is installed.
 func WriteLogin(configPath string, tokens AuthTokens, now time.Time) (string, error) {
+	if configPath == "" {
+		return "", ErrNoCodex
+	}
 	if tokens.AccessToken == "" || tokens.RefreshToken == "" {
 		return "", errors.New("the account has no complete login to hand to Codex")
 	}
@@ -168,6 +182,9 @@ func WriteLogin(configPath string, tokens AuthTokens, now time.Time) (string, er
 // RemoveLoginIfUnchanged deletes an auth.json Switcher wrote, but only while
 // it still holds exactly what Switcher wrote.
 func RemoveLoginIfUnchanged(configPath, written string) error {
+	if configPath == "" {
+		return ErrNoCodex
+	}
 	raw, err := readSmall(AuthPath(configPath))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

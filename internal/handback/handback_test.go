@@ -150,7 +150,7 @@ func (f *fixture) deps() Deps {
 // a login of its own, and every other tool set up too.
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	codexDir := t.TempDir()
+	codexDir := codexTempDir(t)
 	path := filepath.Join(codexDir, "config.toml")
 	if err := os.WriteFile(path, []byte(`model_provider = "openai"`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func newFixture(t *testing.T) *fixture {
 	if err := os.WriteFile(codexcfg.AuthPath(path), []byte(`{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token":"i","access_token":"own-a","refresh_token":"own-r","account_id":"acct"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return &fixture{dir: t.TempDir(), codexPath: path, codex: CodexFiles(path, 8787), desktop: &fakeDesktop{configured: true},
+	return &fixture{dir: t.TempDir(), codexPath: path, codex: CodexFiles(path, 8787, nil), desktop: &fakeDesktop{configured: true},
 		sharing: &flag{on: true}, host: &flag{on: true}, claude: &fakeClaude{loggedIn: true, available: true}, accounts: &fakeAccounts{}}
 }
 
@@ -243,6 +243,7 @@ type watchedCodex struct {
 }
 
 func (c *watchedCodex) Install() error {
+	c.look("install")
 	if c.installErr != nil {
 		return c.installErr
 	}
@@ -287,7 +288,7 @@ func TestEachChangeIsRecordedBeforeItIsMade(t *testing.T) {
 	if _, err := m.HandBack(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := watched.before["uninstall"]; got.Phase != "handing_back" || got.CodexConfig != "tracked" {
+	if got := watched.before["uninstall"]; got.Phase != "handing_back" || got.CodexConfig != "tracked" || got.CodexPath != f.codexPath {
 		t.Fatalf("before Codex's entry went: %+v", got)
 	}
 	if got := watched.before["write-login"]; got.CodexLogin != "codex-1" {
@@ -333,12 +334,10 @@ func TestFinishingKeepsWhatCouldNotBeSetUpOnRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reported := false
-	for _, s := range status.Steps {
-		reported = reported || s.Tool == "sharing" && s.Outcome == "failed"
-	}
-	if !reported {
-		t.Fatalf("steps: %+v", status.Steps)
+	for _, step := range status.Steps {
+		if step.Tool == "sharing" {
+			t.Fatal("finishing retried a carried sharing step")
+		}
 	}
 	f.sharing.err = nil
 	if _, err := m.SetUp(context.Background()); err != nil {
@@ -368,30 +367,26 @@ func TestAFailedFinishKeepsWhatWasCarried(t *testing.T) {
 	}
 }
 
-// When a step fails and an earlier one cannot be put back, Switcher stays
-// handed back with it on record rather than claiming nothing changed.
-func TestAnUndoThatFailsStaysOnRecord(t *testing.T) {
+// Reinstalling is last. A failure there cannot put hand-back back on.
+func TestReinstallFailureLeavesHandBackOff(t *testing.T) {
 	f := newFixture(t)
 	watched := &watchedCodex{Codex: f.codex, dir: f.dir, before: map[string]record{}, installErr: errors.New("config.toml is read-only")}
 	f.codex = watched
 	f.host.err = errors.New("disk full")
 	m := New(f.dir, f.deps())
 	status, err := m.HandBack(context.Background())
-	if err == nil || !status.HandedBack || !status.Incomplete || !f.accounts.handedBack || !New(f.dir, Deps{}).HandedBack() {
+	if err == nil || status.HandedBack || f.accounts.handedBack || New(f.dir, Deps{}).HandedBack() || f.codex.Check().Condition == "ready" {
 		t.Fatalf("after a failed undo: %+v %v", status, err)
 	}
-	watched.installErr, f.host.err = nil, nil
-	if _, err := m.SetUp(context.Background()); err != nil {
-		t.Fatal(err)
+	for _, step := range status.Steps {
+		if step.Tool == "codex" && step.Outcome == "failed" && len(step.Offers) > 0 && step.Offers[0].Connects() {
+			return
+		}
 	}
-	if got := codexcfg.Check(f.codexPath, 8787); got.Condition != "ready" {
-		t.Fatalf("Codex: %+v", got)
-	}
+	t.Fatal("missing setup offer")
 }
 
-// Set-up keeps its record until every tool is set up again, so a stop
-// meanwhile still knows what to redo.
-func TestSetUpKeepsTheRecordUntilItIsDone(t *testing.T) {
+func TestSetUpClearsRecordBeforeReconnecting(t *testing.T) {
 	f := newFixture(t)
 	m := New(f.dir, f.deps())
 	if _, err := m.HandBack(context.Background()); err != nil {
@@ -402,8 +397,8 @@ func TestSetUpKeepsTheRecordUntilItIsDone(t *testing.T) {
 	if _, err := m.SetUp(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !recorded {
-		t.Fatal("the record was gone while Desktop was set up again")
+	if recorded {
+		t.Fatal("Desktop reconnected with a record still on disk")
 	}
 	if m.HandedBack() || New(f.dir, Deps{}).HandedBack() {
 		t.Fatal("still handed back after set-up")
@@ -571,8 +566,8 @@ func TestCodexWithoutALoginGetsTheSelectedAccount(t *testing.T) {
 
 func TestACodexThatNeverRanGetsNoLogin(t *testing.T) {
 	f := newFixture(t)
-	f.codexPath = filepath.Join(t.TempDir(), "never-ran", "config.toml")
-	f.codex = CodexFiles(f.codexPath, 8787)
+	f.codexPath = filepath.Join(codexTempDir(t), "never-ran", "config.toml")
+	f.codex = CodexFiles(f.codexPath, 8787, nil)
 	f.accounts.selected = &store.Account{ID: "codex-1", Provider: "codex", Token: store.Token{AccessToken: "a", RefreshToken: "r", AccountID: "acct"}}
 	m := New(f.dir, f.deps())
 	status, err := m.HandBack(context.Background())
@@ -655,6 +650,7 @@ func TestAFailedStepPutsEverythingBack(t *testing.T) {
 	os.Remove(codexcfg.AuthPath(f.codexPath))
 	account := store.Account{ID: "codex-1", Provider: "codex", Token: store.Token{AccessToken: "a", RefreshToken: "r", AccountID: "acct"}}
 	f.accounts.selected = &account
+	f.accounts.accounts = map[string]store.Account{account.ID: account}
 	f.host.err = errors.New("disk full")
 	m := New(f.dir, f.deps())
 	status, err := m.HandBack(context.Background())
@@ -1121,7 +1117,7 @@ func TestCodexStepAfterLoginRollback(t *testing.T) {
 	if status, err := m.HandBack(t.Context()); err == nil || status.HandedBack {
 		t.Fatalf("login: %+v %v", status, err)
 	}
-	want := codexcfg.Selection(f.codex.Check())
+	want := codexcfg.Selection(f.codex.Check().Outcome)
 	for _, step := range m.Status().Steps {
 		if step.Tool == "codex" && step.Outcome != "failed" {
 			if !strings.Contains(step.Message, want) || strings.Contains(step.Message, "gone") {
@@ -1131,4 +1127,15 @@ func TestCodexStepAfterLoginRollback(t *testing.T) {
 		}
 	}
 	t.Fatal("no Codex configuration step")
+}
+
+// Like the server, fixtures pass resolved paths to the file editor.
+// macOS commonly puts temporary directories under the /var symlink.
+func codexTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

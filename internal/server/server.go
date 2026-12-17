@@ -126,6 +126,7 @@ type API struct {
 	AntigravityLocal  *antigravity.LocalManager
 	Phone             *phone.Access // optional phone dashboard over the add-on
 	CodexConfigPath   string        // same profile as hand-back
+	CodexConfigError  error
 	probeCodexForTest func(context.Context) proxy.ProbeCodexResult
 	syncClaudeForTest func(context.Context, map[string]string) (claudesync.Result, error)
 
@@ -209,11 +210,14 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/accounts/{id}", a.changing(a.handleDelete))
 }
 
-func (a *API) cliSetupPath() string {
-	if a.CodexConfigPath != "" {
-		return a.CodexConfigPath
+func (a *API) codexProfileError() error {
+	if a.CodexConfigError != nil {
+		return a.CodexConfigError
 	}
-	return config.CodexConfigPath()
+	if a.CodexConfigPath == "" {
+		return errors.New("Codex profile unavailable")
+	}
+	return nil
 }
 
 func (a *API) cliSetupPort() int {
@@ -286,6 +290,10 @@ func (a *API) checkCodexProfile(w http.ResponseWriter, r *http.Request) bool {
 	if !loopbackOnly(w, r) {
 		return false
 	}
+	if err := a.codexProfileError(); err != nil && (r.Method != http.MethodGet || r.URL.Query().Has("config_path")) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Codex was not checked: " + err.Error()})
+		return false
+	}
 	paths, supplied := r.URL.Query()["config_path"]
 	if !supplied && r.PathValue("op") == "" {
 		return true
@@ -294,7 +302,7 @@ func (a *API) checkCodexProfile(w http.ResponseWriter, r *http.Request) bool {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "A single Codex config path is required."})
 		return false
 	}
-	if managed := a.cliSetupPath(); paths[0] != managed {
+	if managed := a.CodexConfigPath; paths[0] != managed {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": fmt.Sprintf("Nothing was changed: the command requested %q, but the running Switcher manages %q.", paths[0], managed)})
 		return false
 	}
@@ -366,7 +374,14 @@ func (a *API) handleCLISetup(w http.ResponseWriter, r *http.Request) {
 // neither offered nor, in handleCLISetupEdit, done. Hand-back's own way back does it.
 // It runs inside withStableSetup, like the edit it may follow.
 func (a *API) composeCodexStatus() cliSetupConfig {
-	status := cliSetupConfig{Status: codexcfg.Check(a.cliSetupPath(), a.cliSetupPort()), Scope: "inspected_user_file"}
+	if err := a.codexProfileError(); err != nil {
+		status := otherCLIConfig("unreadable", "not_inspected")
+		status.HandedBack = a.handedBack()
+		status.Offers = []codexcfg.Offer{}
+		status.Refusal = "Codex was not checked: " + err.Error()
+		return status
+	}
+	status := cliSetupConfig{Status: codexcfg.Check(a.CodexConfigPath, a.cliSetupPort()), Scope: "inspected_user_file"}
 	if a.handedBack() {
 		status.HandedBack = true
 		status.Offers = slices.DeleteFunc(status.Offers, codexcfg.Offer.Connects)
@@ -408,6 +423,9 @@ func (a *API) handleCLISetupEdit(w http.ResponseWriter, r *http.Request) {
 	route := r.PathValue("op")
 	if route == "" {
 		route = strings.TrimPrefix(r.URL.Path, "/api/cli-setup/codex/")
+	} else if route != "install" && route != "reselect" {
+		http.NotFound(w, r)
+		return
 	}
 	var edit func(string, int) error
 	var connect bool
@@ -424,7 +442,7 @@ func (a *API) handleCLISetupEdit(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	path, port := a.cliSetupPath(), a.cliSetupPort()
+	path, port := a.CodexConfigPath, a.cliSetupPort()
 	run := func() {
 		err := codexcfg.ErrHandedBack
 		if !connect || !a.handedBack() {

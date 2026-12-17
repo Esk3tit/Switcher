@@ -151,7 +151,7 @@ func TestCodexMessagesStateFactsOnly(t *testing.T) {
 	for _, state := range codexStates {
 		for _, command := range commands {
 			t.Run(state.name+"/"+strings.Join(command, " "), func(t *testing.T) {
-				path := filepath.Join(t.TempDir(), "config.toml")
+				path := filepath.Join(codexTempDir(t), "config.toml")
 				state.place(t, path)
 				_, url := codexAPI(t, path)
 				_, out, errOut := runCLI(t, url, command...)
@@ -164,16 +164,17 @@ func TestCodexMessagesStateFactsOnly(t *testing.T) {
 					}
 				} else {
 					// The CLI names itself before an error; that is not advice.
-					check(t, strings.Join(command, " "), out+strings.TrimPrefix(errOut, "switcher setup: "))
+					facts, _, _ := strings.Cut(out+strings.TrimPrefix(errOut, "switcher setup: "), "\nconfig.toml: ")
+					check(t, strings.Join(command, " "), facts)
 				}
 				messages++
 			})
 		}
 		for _, setUpAfter := range []bool{false, true} {
 			t.Run(state.name+"/hand-back", func(t *testing.T) {
-				path := filepath.Join(t.TempDir(), "config.toml")
+				path := filepath.Join(codexTempDir(t), "config.toml")
 				state.place(t, path)
-				m := handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(path, 8787)})
+				m := handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(path, 8787, nil)})
 				status, err := m.HandBack(context.Background())
 				if setUpAfter && err == nil {
 					status, err = m.SetUp(context.Background())
@@ -196,7 +197,7 @@ func TestCodexMessagesStateFactsOnly(t *testing.T) {
 // A finished undo reports the provider config.toml now selects: the one
 // the user picked after the undo stopped, not the one Switcher recorded.
 func TestCodexResultsAreReadBack(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
+	path := filepath.Join(codexTempDir(t), "config.toml")
 	codexStates[6].place(t, path) // interrupted undo, user picked ollama
 	_, url := codexAPI(t, path)
 	code, out, errOut := runCLI(t, url, "setup", "codex", "--undo")
@@ -204,9 +205,9 @@ func TestCodexResultsAreReadBack(t *testing.T) {
 		t.Fatalf("undo: %d %q %q", code, out, errOut)
 	}
 
-	path = filepath.Join(t.TempDir(), "config.toml")
+	path = filepath.Join(codexTempDir(t), "config.toml")
 	codexStates[6].place(t, path)
-	m := handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(path, 8787)})
+	m := handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(path, 8787, nil)})
 	status, err := m.HandBack(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -229,7 +230,7 @@ func TestTripleQuotesAreReportedWithTheirLine(t *testing.T) {
 		{"# notes\nmodel_provider = \"openai\"\n# see ''' in the docs\n", "3"},
 		{"developer_instructions = \"\"\"\nBe brief.\n\"\"\"\n", "1"},
 	} {
-		path := filepath.Join(t.TempDir(), "config.toml")
+		path := filepath.Join(codexTempDir(t), "config.toml")
 		writeConfig(t, path, tc.config)
 		_, url := codexAPI(t, path)
 		_, out, _ := runCLI(t, url, "setup", "--json")

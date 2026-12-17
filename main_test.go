@@ -14,12 +14,16 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
+	"switcher/internal/autostart"
 	"switcher/internal/config"
 	"switcher/internal/desktoprelay"
 	"switcher/internal/login"
@@ -866,5 +870,35 @@ func TestCallbackPortsAreHeldOnBothLoopbackAddresses(t *testing.T) {
 		if err := c.readyFor(signIn); err != nil {
 			t.Fatalf("after the other program left %s: %v", host, err)
 		}
+	}
+}
+
+// A different listener cannot protect the same accounts and hand-back
+// record. Simulate another server holding the lock, with no port in use.
+func TestSecondServerRefusesSameDataDirectory(t *testing.T) {
+	if os.Getenv("SWITCHER_TEST_SECOND_SERVER") == "1" {
+		run(0, 0)
+		return
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	dir := config.Dir()
+	lock, err := os.OpenFile(filepath.Join(dir, ".server.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSecondServerRefusesSameDataDirectory$")
+	cmd.Env = append(os.Environ(), "SWITCHER_TEST_SECOND_SERVER=1")
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != autostart.AlreadyRunningExit || !bytes.Contains(out, []byte(dir)) {
+		t.Fatalf("second server did not refuse data directory %s: %v", dir, err)
 	}
 }

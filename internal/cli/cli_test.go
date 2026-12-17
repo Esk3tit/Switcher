@@ -121,8 +121,12 @@ func (f *fakeSwitcher) called(call string) bool {
 func run(t *testing.T, url string, stdin string, args ...string) (int, string, string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
+	home := t.TempDir()
 	code := Run(args, Options{Port: 1, Stdin: strings.NewReader(stdin), Stdout: &out, Stderr: &errOut,
 		Getenv: func(k string) string {
+			if k == "HOME" {
+				return home
+			}
 			if k == "SWITCHER_URL" {
 				return url
 			}

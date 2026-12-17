@@ -321,9 +321,12 @@ func readJournal(f *configFiles) (journal, bool, error) {
 		return journal{}, present, err
 	}
 	var j journal
-	if json.Unmarshal(raw, &j) != nil || j.Version != journalVersion || j.Path != f.path ||
+	if err := json.Unmarshal(raw, &j); err != nil || j.Version != journalVersion || j.Path != f.path ||
 		(j.Phase != "active" && j.Phase != "prepared") || j.OwnedLine == "" || j.OwnedBlock == "" ||
 		j.InstalledPort < 1 || j.InstalledPort > 65535 {
+		if err == nil && j.Path != "" {
+			return journal{}, true, fmt.Errorf("%w: untrusted Codex ownership record for %q", ErrConfigConflict, j.Path)
+		}
 		return journal{}, true, fmt.Errorf("%w: untrusted Codex ownership record", ErrConfigConflict)
 	}
 	// A record an older Switcher kept names the entry it wrote then.

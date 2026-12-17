@@ -39,6 +39,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"switcher/internal/agentskill"
 	"switcher/internal/autostart"
 	"switcher/internal/awake"
@@ -288,7 +290,7 @@ func run(port, desktopRelayPort int) {
 	}
 	if err != nil {
 		// A distinct status, so the login service does not keep retrying.
-		log.Printf("Switcher is already running here, or port %d is in use: %v", port, err)
+		log.Printf("Switcher is already running here, or port %d is in use (data directory %s): %v", port, config.Dir(), err)
 		if owner, ok := localpeer.ListenerUID(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}); ok && owner != uint32(os.Getuid()) {
 			log.Printf("port %d is held by another user of this computer (uid %d), not by your Switcher: anything sent to it reaches that user's program", port, owner)
 		}
@@ -301,7 +303,23 @@ func run(port, desktopRelayPort int) {
 	if localpeer.Enforced() {
 		log.Printf("serving this user's programs only; other accounts on this computer, root included, are refused (%s=1 lifts this, %s=root for root alone)", localpeer.AllowOthersEnv, localpeer.AllowOthersEnv)
 	}
-	st := store.New(config.Dir())
+	// The port only excludes servers on the same listener. Hand-back and
+	// accounts are shared by every port using this directory. CLOEXEC
+	// releases the lock only when the replacement image actually starts.
+	dir := config.Dir()
+	lock, err := unix.Open(filepath.Join(dir, ".server.lock"), unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
+	if err != nil {
+		log.Fatalf("cannot open Switcher lock in %s: %v", dir, err)
+	}
+	defer unix.Close(lock)
+	if err := unix.Flock(lock, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			log.Printf("Switcher is already running with data directory %s", dir)
+			os.Exit(autostart.AlreadyRunningExit)
+		}
+		log.Fatalf("cannot lock Switcher data directory %s: %v", dir, err)
+	}
+	st := store.New(dir)
 	st.CleanTemp()
 	claudeProvider := claude.New()
 	if err := claudeProvider.ConfigureNative(st, config.Dir()); err != nil {
@@ -435,9 +453,9 @@ func run(port, desktopRelayPort int) {
 	// A Switcher that was handed back stays off its accounts from here on,
 	// before the first usage poll could refresh a token the tools now own.
 	var sharing *remote.Host
-	codexPath := config.CodexConfigPath()
+	codexPath, codexErr := config.ResolveCodexConfigPath(os.Getenv)
 	handBack := handback.New(config.Dir(), handback.Deps{
-		Codex:      handback.CodexFiles(codexPath, port),
+		Codex:      handback.CodexFiles(codexPath, port, codexErr),
 		Desktop:    handback.DesktopRelay(desktopRelay, desktopSettingsPath()),
 		ClaudeCode: handback.ClaudeNative(proxyManager, st, claudeProvider),
 		Accounts:   handback.ProxyAccounts(proxyManager, st),
@@ -488,6 +506,7 @@ func run(port, desktopRelayPort int) {
 		UsageDevices:     usage.OpenDeviceStore(filepath.Join(config.Dir(), "usage-devices")),
 		Quota:            quotaLog,
 		CodexConfigPath:  codexPath,
+		CodexConfigError: codexErr,
 		CodexHistory:     usage.OpenCodexHistory(filepath.Join(config.Dir(), "codex-history.json")),
 		MachineName:      remote.MachineName(),
 		// The tray's Quit Switcher: stop as on SIGTERM, which also tells

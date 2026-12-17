@@ -3223,7 +3223,8 @@ function cliSetupRowHTML(client) {
     invalid: 'Inspected config invalid',
     not_selected: 'Switcher entry not selected in file',
     other_provider: 'Another provider selected in file',
-    misconfigured: 'Switcher entry differs from this server',
+    misconfigured: client.configuration?.provider === 'switcher' && !client.configuration?.table_present && !client.configuration?.base_url
+      ? 'Codex selects Switcher without a provider table' : 'Switcher entry differs from this server',
     pending: 'An interrupted change is waiting',
     stop_once: 'Config changed after an interruption',
     busy: 'Setup in progress',
@@ -3287,7 +3288,7 @@ function cliSetupRowHTML(client) {
     } else if (condition === 'misconfigured') {
       detail = config.base_url
         ? `Switcher’s entry in the file points to ${config.base_url}, not to this Switcher (${config.expected_url}).`
-        : 'Switcher has no entry in the file.';
+        : config.table_present ? 'Switcher’s table has no non-empty base_url.' : '';
     } else if (condition === 'busy') {
       detail = '';
     } else if (condition === 'stop_once') {
@@ -3315,7 +3316,7 @@ function cliSetupRowHTML(client) {
     for (const offer of config.offers || []) {
       actions.push(`<button type="button" data-cli-action="${escapeHTML(offer.route)}">${escapeHTML(offer.label)}</button>`);
     }
-    if (!config.handed_back && !['busy', 'stop_once'].includes(condition) && client.accounts?.evidence === 'known' && client.accounts.count > 0) {
+    if (!config.handed_back && !['busy', 'stop_once', 'unreadable'].includes(condition) && client.accounts?.evidence === 'known' && client.accounts.count > 0) {
       actions.push('<button type="button" data-cli-action="test">Test Switcher route (uses quota)</button>');
     }
   }

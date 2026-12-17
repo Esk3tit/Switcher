@@ -400,7 +400,7 @@ assert.match(cliContext.cliSetupRowHTML({ ...codexEvidence, configuration: { con
   /Switcher’s entry in the file points to http:\/\/127.0.0.1:9999\/codex\/v1, not to this Switcher \(http:\/\/127.0.0.1:8787\/codex\/v1\)\./);
 assert.match(cliContext.cliSetupRowHTML({ ...codexEvidence, configuration: { condition: 'misconfigured', ownership: 'none',
   provider: 'switcher', provider_known: true, expected_url: 'http://127.0.0.1:8787/codex/v1' } }),
-  /Switcher has no entry in the file\. Codex’s config.toml selects Switcher, with no/);
+  /Codex’s config.toml selects Switcher, with no \[model_providers.switcher\] table/);
 // A file that did not parse selects nothing the card can know, even with
 // a provider read from part of it.
 const unparsed = cliContext.cliSetupRowHTML({ ...codexEvidence,

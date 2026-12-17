@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -23,7 +24,7 @@ func TestSetupReportsAnOlderCodexEntry(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	row := func(config string) string {
-		return `{"clients":[{"id":"codex","name":"Codex CLI","stage":"available","configuration":` + config + `}]}`
+		return `{"codex_guarded_edits":true,"clients":[{"id":"codex","name":"Codex CLI","stage":"available","configuration":` + config + `}]}`
 	}
 
 	answer = row(`{"condition":"misconfigured","provider":"switcher","provider_known":true,"base_url":"http://127.0.0.1:8786/codex/v1","scope":"inspected_user_file","expected_url":"http://127.0.0.1:8787/codex/v1","ownership":"tracked","offers":[{"action":"update","label":"Update Codex config","command":"switcher setup codex","outcome":{"condition":"ready"}},{"action":"restore","label":"Undo","command":"switcher setup codex --undo","outcome":{"condition":"missing"}}],"outdated":true}`)
@@ -105,10 +106,6 @@ func TestInstallUsesSetupRoutes(t *testing.T) {
 		if r.URL.Query().Get("config_path") == "" {
 			t.Error("missing CLI profile")
 		}
-		if r.Method == http.MethodGet && r.URL.Path == "/api/cli-setup" {
-			io.WriteString(w, `{"codex_guarded_edits":true}`)
-			return
-		}
 		if r.Method != http.MethodPost {
 			t.Errorf("method = %s", r.Method)
 		}
@@ -131,21 +128,29 @@ func TestInstallUsesSetupRoutes(t *testing.T) {
 	}
 }
 
-// A 1.1.0 server accepts setup even while handed back. No mutation can
-// reach it, including a removal that might target a different profile.
-func TestCodexEditsRefuseOlderServerBeforePosting(t *testing.T) {
+// A surviving 1.1.0 server ignores profile assertions on old edit routes.
+func TestOldServerAndReplacement(t *testing.T) {
+	var old atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" || r.URL.Path != "/api/cli-setup" {
-			t.Errorf("unexpected request to old server: %s %s", r.Method, r.URL.Path)
+		if r.Method == "GET" && r.URL.Path == "/api/cli-setup" {
+			if !old.Load() {
+				io.WriteString(w, `{"codex_guarded_edits":true}`)
+				return
+			}
+			io.WriteString(w, `{"codex":{"condition":"missing"},"clients":[]}`)
+			return
 		}
-		io.WriteString(w, `{"codex":{"condition":"missing"},"clients":[{"id":"codex","capability":"configure_user_file"}]}`)
+		if !strings.HasSuffix(r.URL.Path, "/profile") && r.URL.Path != "/api/handback/guarded" {
+			t.Errorf("unguarded mutation: %s", r.URL.Path)
+		}
+		http.NotFound(w, r)
 	}))
 	defer srv.Close()
-	for _, args := range [][]string{
-		{"install"}, {"install", "--reselect"}, {"uninstall"}, {"uninstall", "--legacy-remove"},
-		{"setup", "codex"}, {"setup", "codex", "--reselect"},
-		{"setup", "codex", "--undo"}, {"setup", "codex", "--remove-legacy"},
-	} {
+	if code, _, e := run(t, srv.URL, "", "setup", "--json"); code != 0 {
+		t.Fatal(e)
+	}
+	old.Store(true)
+	for _, args := range [][]string{{"setup"}, {"install"}, {"install", "--reselect"}, {"setup", "codex"}, {"setup", "codex", "--reselect"}, {"hand-back", "on", "--yes"}, {"hand-back", "off"}} {
 		code, out, e := run(t, srv.URL, "", append(args, "--json")...)
 		if code != exitFail || !strings.Contains(e, "hand-back") || !strings.Contains(out, "hand-back") {
 			t.Errorf("%v: %d %s %s", args, code, out, e)

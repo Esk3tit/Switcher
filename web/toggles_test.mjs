@@ -118,3 +118,15 @@ test('start at login shows only where Switcher manages it', () => {
   assert.match(on, /switcher\.service/);
   assert.match(autostartHTML({ supported: true, enabled: true, tray: true, message: 'Switcher starts with your desktop session' }), /With your desktop session/);
 });
+
+test('hand-back shows the checked file and the limits of a damaged record', async () => {
+  const status = { handed_back: true, codex_path: '/run/<local>/config.toml', steps: [] };
+  const card = createHandback({ api: async () => status });
+  await card.load();
+  assert.match(card.html(), /\/run\/&lt;local&gt;\/config.toml/);
+  assert.doesNotMatch(card.html(), /can remove Switcher/i);
+  status.damaged = true;
+  await card.load();
+  assert.match(card.html(), /record could not be read/);
+  assert.match(handbackQuestion(false, { damaged: true }).message, /may still hold/);
+});

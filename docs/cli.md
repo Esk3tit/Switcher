@@ -5,7 +5,7 @@ and change settings from a terminal, over SSH or as an agent. Per-conversation
 Desktop picks, banked resets and the Usage tab stay in the app for now. The
 `switcher` command is a thin client for the Switcher running on
 the same Mac: it talks to `http://127.0.0.1:8787`, and the running app does the
-work, including Keychain access for Claude Code.
+work, including Keychain access for Claude Code. Codex removal also works offline.
 
 ## Install
 
@@ -53,7 +53,7 @@ does this for you, and a source build (`make install`) is the same binary.
 | `switcher phone [on\|off\|approve <code>\|deny <id>\|revoke <id> --yes]` | Use Switcher from your phone over Tailscale; see [phone](phone.md) |
 | `switcher desktop [connect\|disconnect\|restart --yes\|sync --yes]` | Route Claude Desktop through Switcher; `sync` copies the session pointers each account is missing so every account lists every Claude Code session (quits and reopens Claude Desktop, after backing up its indexes) |
 | `switcher install [--reselect]` | Alias for `switcher setup codex [--reselect]`. Both require the running server and refuse while handed back. |
-| `switcher uninstall [--legacy-remove]` | Alias for `switcher setup codex --undo`, or `--remove-legacy` with the flag. Both use the running server. |
+| `switcher uninstall [--legacy-remove]` | Alias for `switcher setup codex --undo`, or `--remove-legacy` with the flag. Both operate on the command’s local profile, even offline. |
 | `switcher setup [codex [--undo\|--test\|--reselect\|--remove-legacy]]` | Show CLI setup and verified Codex edits, change the Codex user file, or test the route. See [Codex setup](#codex-setup). |
 | `switcher hand-back [on --yes\|off]` | Hand every tool back to its provider before removing Switcher (Codex config, Claude Desktop settings, sharing, logins), or set everything up again |
 | `switcher settings [set key=value ...]` | Display, banked-reset and automatic Claude switching (`auto_switch_claude`) settings |
@@ -75,17 +75,21 @@ email. `switcher help <command>` explains one command.
 
 ## Codex setup
 
-Read `switcher setup --json` before acting. The top-level
-`codex_guarded_edits` says whether the running server checks the requested
-profile and enforces hand-back. Without that support the CLI refuses
-config edits, including `install` and `uninstall`, before sending them.
+To connect, read `switcher setup --json`. The CLI requires
+`codex_guarded_edits` for this view. Connecting and hand-back use routes
+introduced in 1.2.0. The server rejects a different resolved profile for
+setup and reports both paths. Start the server with the same `CODEX_HOME`
+to connect that profile. An explicit directory must exist. A relative
+path starts at the command's working directory. Without an override,
+Codex uses `~/.codex`.
 
-The CLI and server must resolve the same `config.toml`. Both use
-`CODEX_HOME` or default to `~/.codex`. An override in just the terminal
-that selects a different profile produces an error naming both paths.
-Neither file changes. To use a custom profile, start the server and run
-the commands with the same absolute `CODEX_HOME`. Keep that profile
-through hand-back and reversal, including across server restarts.
+**Removal works even if setup status is unavailable.** For another profile,
+use `CODEX_HOME=/path/to/profile switcher uninstall --json`. All four
+removal forms lock the local profile, ignore `SWITCHER_URL`, refuse a remote
+`--url` and need no running server. Success and refusal both return
+`config_path` and the local `codex` read-back with only removal offers.
+Edited Switcher lines can still prevent removal. Offline removal covers
+only Codex. Full hand-back requires the server.
 
 In the `codex` client's `configuration`, `offers` lists edits verified against the current
 file and ownership record. The same list supplies the table's `offers:`
@@ -124,7 +128,15 @@ It does not edit the file or test the native CLI.
 - `handed_back` blocks connecting. During a transition `busy` has no offers.
   `switcher hand-back on --yes` removes Switcher's entry. `switcher hand-back off`
   reverses the recorded changes. If already off, `handback.already_off`
-  is true and `steps` is empty.
+  is true and `steps` is empty. The route test is blocked while handed
+  back or during a transition.
+- `handback.codex_path` names the server's file. After hand-back on,
+  `caller_codex.config_path` names the CLI's file and `still_selects_switcher`
+  reports its selection. An `error` there means the check was inconclusive.
+  The status command returns hand-back fields directly. A `damaged` record
+  keeps accounts stopped. Only explicit `hand-back off` clears it, without
+  reconnecting Codex. Read the login warning and any failed step's `offers`.
+  A profile mismatch on reversal leaves hand-back on.
 
 See [how Switcher edits config.toml](details.md#how-switcher-edits-configtoml).
 

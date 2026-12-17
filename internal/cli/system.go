@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -71,6 +72,62 @@ func runSettings(c *ctx, args []string) error {
 	return nil
 }
 
+const removalHelp = `Removal works locally without a server. To remove Switcher's entry from
+another profile: CODEX_HOME=/path/to/profile switcher uninstall
+For a recognized older entry without a record, use --legacy-remove with
+uninstall, or --remove-legacy with setup codex.`
+
+var errOldSwitcher = errors.New("Nothing was changed: the running Switcher does not support Codex profile and hand-back checks.")
+
+func guardedError(err error) error {
+	var api *apiError
+	if errors.As(err, &api) && api.Status == http.StatusNotFound {
+		return errOldSwitcher
+	}
+	return err
+}
+
+func offerText(offers []codexcfg.Offer) string {
+	var commands []string
+	for _, offer := range offers {
+		commands = append(commands, offer.Command+" ("+offer.Label+")")
+	}
+	if len(commands) == 0 {
+		return ""
+	}
+	return "offers: " + strings.Join(commands, ", ")
+}
+
+// A removal never contacts the server or reads its state. Only the profile
+// lock and the local planner determine what can be removed.
+func removeCodex(c *ctx, path string, legacy bool) error {
+	remove := codexcfg.Uninstall
+	if legacy {
+		remove = codexcfg.UninstallLegacy
+	}
+	err := remove(path)
+	status := codexcfg.Check(path, c.opt.Port)
+	status.Offers = slices.DeleteFunc(status.Offers, codexcfg.Offer.Connects)
+	answer := map[string]any{"config_path": path, "codex": status}
+	text := "Switcher's entry is gone."
+	if err != nil {
+		text = codexcfg.Describe(err)
+	}
+	text = strings.TrimSpace(text + " " + codexcfg.Selection(status.Outcome))
+	if !c.json {
+		text += "\nconfig.toml: " + path
+		if offers := offerText(status.Offers); offers != "" {
+			text += "\n" + offers
+		}
+	}
+	if err != nil {
+		c.errorData = answer
+		return errors.New(text)
+	}
+	c.result(answer, text)
+	return nil
+}
+
 func runInstall(c *ctx, args []string) error {
 	return setupCommand(c, "install", append([]string{"codex"}, args...))
 }
@@ -126,29 +183,36 @@ func setupCommand(c *ctx, name string, args []string) error {
 	if actions != 0 && len(pos) == 0 {
 		return usagef("Codex actions require setup codex")
 	}
-	profile := "?config_path=" + url.QueryEscape(config.CodexConfigPathFor(c.opt.Getenv))
-	if len(pos) == 1 {
-		if pos[0] != "codex" {
-			return usagef("only codex is configured by Switcher; Claude Code switches its own login with: switcher use <account>")
+	if len(pos) == 1 && pos[0] != "codex" {
+		return usagef("only codex is configured by Switcher; Claude Code switches its own login with: switcher use <account>")
+	}
+	configPath, err := config.ResolveCodexConfigPath(c.opt.Getenv)
+	if err != nil {
+		return err
+	}
+	if legacy || undo {
+		explicit := false
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "url" {
+				explicit = true
+			}
+		})
+		if explicit {
+			u, e := url.Parse(c.url)
+			if e != nil || !loopback(u.Hostname()) {
+				return usagef("Codex removal is local and does not accept a remote --url")
+			}
 		}
+		return removeCodex(c, configPath, legacy)
+	}
+	profile := "?config_path=" + url.QueryEscape(configPath)
+	if len(pos) == 1 {
 		if !test {
-			// Old servers accept edits even during hand-back and ignore the
-			// caller's path. Never send them a mutation. The profile route
-			// also fails closed if the server changes between requests.
-			var support struct {
-				Guarded bool `json:"codex_guarded_edits"`
-			}
-			if err := c.cl.call(http.MethodGet, "/api/cli-setup"+profile, nil, &support); err != nil {
-				return err
-			}
-			if !support.Guarded {
-				return errors.New("Nothing was changed: the running Switcher does not support Codex profile and hand-back checks.")
-			}
 			path += "/profile"
 		}
 		var answer json.RawMessage
 		if err := c.cl.call(http.MethodPost, path+profile, nil, &answer); err != nil {
-			return err
+			return guardedError(err)
 		}
 		var result struct {
 			Codex   codexcfg.Status `json:"codex"`
@@ -158,9 +222,7 @@ func setupCommand(c *ctx, name string, args []string) error {
 			return err
 		}
 		human := codexcfg.Selection(result.Codex.Outcome)
-		if legacy || undo {
-			human = strings.TrimSpace("Switcher's entry is gone. " + human)
-		} else if test {
+		if test {
 			// One real request through Switcher's Codex route; the Codex CLI
 			// itself is not run.
 			if result.Outcome != "success" {
@@ -188,7 +250,10 @@ func setupCommand(c *ctx, name string, args []string) error {
 		} `json:"clients"`
 	}
 	if err := c.cl.call(http.MethodGet, "/api/cli-setup"+profile, nil, &answer); err != nil {
-		return err
+		return guardedError(err)
+	}
+	if !answer.Guarded {
+		return errOldSwitcher
 	}
 	if c.json {
 		c.emit(answer)
@@ -224,13 +289,7 @@ func setupCommand(c *ctx, name string, args []string) error {
 				facts = append(facts, config.Refusal)
 			}
 			client.NextStep = strings.Join(facts, "; ")
-			var commands []string
-			for _, offer := range config.Offers {
-				commands = append(commands, offer.Command+" ("+offer.Label+")")
-			}
-			if len(commands) > 0 {
-				offers = "offers: " + strings.Join(commands, ", ")
-			}
+			offers = offerText(config.Offers)
 		}
 		rows = append(rows, []string{client.Name, strings.ReplaceAll(state, "_", " "), client.NextStep, offers})
 	}

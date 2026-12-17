@@ -18,7 +18,7 @@ set. You control it with the `switcher` command.
 
 - Use the `switcher` command, always with `--json`, and read its JSON. Exit
   codes: `0` ok, `1` failed, `2` wrong usage, `3` Switcher is not running
-  (then run `switcher start` and retry once). With `--json` a failure prints
+  (run `switcher start` and retry once, except that Codex removal works offline). With `--json` a failure prints
   `{"error": "...", "code": "..."}`; tell the user the error in plain words.
 - Look before you act: run `switcher accounts --json` to see the accounts,
   their ids, emails, plans and usage. Never guess an account.
@@ -179,7 +179,7 @@ the user says the subscription ends then.
 | Keep this Mac awake (macOS) | `switcher awake [on [2h\|18:30]\|off] [--display-sleep on\|off] [--lid on\|off] [--battery N] --json` |
 | Every account lists every Claude Code session in Claude Desktop (quits and reopens it) | `switcher desktop sync --yes --json` |
 | Connect Codex using the older command | `switcher install [--reselect] --json` is an alias for `switcher setup codex [--reselect] --json`. It needs the running server, uses the same offers and result, and also refuses while handed back. No `--yes`. |
-| Undo Codex setup using the older command | `switcher uninstall [--legacy-remove] --json` uses the running server. It matches `--undo` or, with the flag, `--remove-legacy`. No `--yes`. |
+| Undo Codex setup using the older command | `switcher uninstall [--legacy-remove] --json` works locally, even offline. It matches `--undo` or, with the flag, `--remove-legacy`. No `--yes`. |
 | Codex setup: status, connect, undo, test, select Switcher again, remove an old setup | `switcher setup [codex [--undo\|--test\|--reselect\|--remove-legacy]] --json` |
 | Is a newer Switcher out; install it (restarts Switcher) | `switcher update [check\|install --yes] --json` |
 | Stop Switcher (routing stops until it starts) | `switcher quit --yes --json` |
@@ -257,12 +257,20 @@ on`), `menu_usage_bars`,
   does not list. In particular, connect Codex to Switcher again
   (`switcher setup codex`, `--reselect`) only when the user explicitly asks
   for that.
-- For "connect Codex", "undo setup", or "finish the interrupted change",
-  read `switcher setup --json`. The top-level `codex_guarded_edits` must
-  be true for edits. An older server lacks profile and hand-back checks.
-  The CLI and server must resolve the same `config.toml` from `CODEX_HOME`
-  or the default `~/.codex`. If the paths differ, report both paths from
-  the error. Neither profile changed. Keep the user's requested profile.
+- For "undo Codex setup", use `switcher uninstall --json` or
+  `switcher setup codex --undo --json`. An unavailable `switcher setup`
+  does not block removal. For another profile, use
+  `CODEX_HOME=/path/to/profile switcher uninstall --json`. All four
+  removal forms work locally without starting Switcher, ignore
+  `SWITCHER_URL` and refuse a remote `--url`. Success and refusal give
+  `config_path` and `codex` with only non-connecting `offers`. Report
+  edited lines or an ownership mismatch. Never force removal.
+- For "connect Codex" or "finish the interrupted change", read
+  `switcher setup --json`. This view requires `codex_guarded_edits`.
+  Connecting and hand-back require a 1.2.0 or newer server. For setup,
+  the CLI and server must resolve the same config from `CODEX_HOME`
+  (an existing directory) or the default `~/.codex`. If paths differ,
+  report both and keep the user's requested profile.
   Only `configuration.offers` lists available
   edits. Each has `action`, button `label`, API `route`, CLI `command`,
   `file_changed` (whether config.toml would change), and `outcome` (the
@@ -281,14 +289,22 @@ on`), `menu_usage_bars`,
     Remove only on request. Read the offers again before reconnecting.
   Switcher's Codex messages state facts about what happened and what the
   file selects. They never name a next step. The next step comes only
-  from `switcher setup --json`. After any refusal or result, report the
-  read-back facts and check status again. An intervening edit or I/O
+  from the returned offers. Report the read-back facts and check status
+  again when available. An intervening edit or I/O
   error can change the result. `refusal` explains a blocked edit such as
   an inline table or the 4 MiB size limit. With `handed_back: true`,
   setup and `--reselect` are blocked. `busy` means a transition is under
   way. "Hand back my tools" needs `switcher hand-back on --yes --json`.
   To reverse that, only on request, use `switcher hand-back off --json`.
   `handback.already_off` with empty `steps` means nothing changed.
+  Report `handback.codex_path` and check `caller_codex.config_path` and
+  `still_selects_switcher` after hand-back on. An `error` there means
+  the caller profile could not be checked. Other profiles may still
+  select Switcher. Only Codex removal works offline. If `damaged` is
+  true, accounts stay stopped until explicit off, which clears the record
+  without reconnecting Codex. Report the login warning. A different
+  recorded profile blocks reversal. If reconnection alone fails, hand-back
+  is off. Read the failed step's `offers` and reconnect only on request.
   In `pending`, `pending_operation` says what was interrupted. Never infer
   an action from it. Follow only the matching offer. If a command says
   "does not select Switcher" or "no longer has Switcher in it", the user

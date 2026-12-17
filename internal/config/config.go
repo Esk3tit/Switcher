@@ -2,6 +2,8 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -43,23 +45,61 @@ func Dir() string {
 	return dir
 }
 
-// CodexConfigPath returns the user's codex CLI configuration file.
-func CodexConfigPath() string {
-	return CodexConfigPathFor(os.Getenv)
-}
-
-// CodexConfigPathFor resolves the profile in the caller's environment.
-func CodexConfigPathFor(getenv func(string) string) string {
-	if root := getenv("CODEX_HOME"); root != "" {
-		return filepath.Join(root, "config.toml")
-	}
-	home := getenv("HOME")
-	if home == "" {
-		var err error
-		home, err = os.UserHomeDir()
-		if err != nil {
-			panic("switcher: cannot determine home directory: " + err.Error())
+// ResolveCodexConfigPath follows Codex's two different home rules. An
+// explicit home must already exist. In particular, link/.. means the
+// parent of the link target, so don't clean the override before resolving.
+func ResolveCodexConfigPath(getenv func(string) string) (string, error) {
+	root := getenv("CODEX_HOME")
+	var suffix string
+	if root != "" {
+		if !filepath.IsAbs(root) {
+			cwd, err := os.Getwd()
+			if err != nil {
+				return "", err
+			}
+			cwd, err = filepath.EvalSymlinks(cwd)
+			if err != nil {
+				return "", err
+			}
+			root = cwd + string(os.PathSeparator) + root
+		}
+	} else {
+		home := getenv("HOME")
+		if home == "" {
+			var err error
+			home, err = os.UserHomeDir()
+			if err != nil {
+				return "", err
+			}
+		}
+		root = filepath.Join(home, ".codex")
+		if !filepath.IsAbs(root) {
+			return "", fmt.Errorf("Codex home %q is not absolute", root)
+		}
+		// The default may not exist yet. Lstat distinguishes a missing
+		// suffix from a dangling link that EvalSymlinks must reject.
+		for {
+			_, err := os.Lstat(root)
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, os.ErrNotExist) || root == filepath.Dir(root) {
+				return "", err
+			}
+			suffix = filepath.Join(filepath.Base(root), suffix)
+			root = filepath.Dir(root)
 		}
 	}
-	return filepath.Join(home, ".codex", "config.toml")
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve Codex home %q: %w", root, err)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("Codex home %q is not a directory", root)
+	}
+	return filepath.Join(resolved, suffix, "config.toml"), nil
 }

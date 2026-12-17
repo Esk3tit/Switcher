@@ -12,7 +12,9 @@ import (
 
 func (a *API) registerHandbackRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/handback", a.handleHandbackStatus)
+	mux.HandleFunc("GET /api/handback/guarded", a.handleHandbackStatus)
 	mux.HandleFunc("POST /api/handback", a.handleHandback)
+	mux.HandleFunc("POST /api/handback/guarded", a.handleHandback)
 }
 
 // errHandedBackHost refuses sharing or using another Switcher while this

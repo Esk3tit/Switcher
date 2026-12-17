@@ -59,7 +59,7 @@ func canonicalSystemAlias(path string) string {
 }
 
 func openConfigFiles(path string, create, locked bool) (*configFiles, error) {
-	if !filepath.IsAbs(path) || filepath.Base(path) != "config.toml" {
+	if !filepath.IsAbs(path) || strings.Contains(path, "/../") || filepath.Base(path) != "config.toml" {
 		return nil, fmt.Errorf("%w: unsupported Codex config path", ErrConfigConflict)
 	}
 	path = canonicalSystemAlias(filepath.Clean(path))

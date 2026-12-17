@@ -200,7 +200,9 @@ func TestTheSkillKeepsTheUsersCodexChoice(t *testing.T) {
 		"connect Codex to Switcher again (`switcher setup codex`, `--reselect`) only when the user explicitly asks for that",
 		"When the user has changed the file, run `switcher setup --json` and run only what it then offers.",
 		"`condition: \"triple_quotes\"` (error \"three quote marks in a row on line N\", the line in `line`) is not an edit of Switcher's lines",
-		"They never name a next step. The next step comes only from `switcher setup --json`",
+		"They never name a next step. The next step comes only from the returned offers",
+		"An unavailable `switcher setup` does not block removal",
+		"Success and refusal give `config_path` and `codex` with only non-connecting `offers`",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the skill lacks %q", want)

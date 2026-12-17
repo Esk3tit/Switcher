@@ -72,8 +72,12 @@ export function stepsHTML(steps) {
 // handbackQuestion is what each direction of the switch asks. Either way it
 // changes how this computer's tools are routed, and only this computer's:
 // a paired host's Switcher stays as it is. The dialog escapes the text.
-export function handbackQuestion(on, { machine = 'Mac', host = '' } = {}) {
+export function handbackQuestion(on, { machine = 'Mac', host = '', damaged = false } = {}) {
   const only = `Only this ${machine}'s Switcher changes${host ? `; ${host}'s Switcher stays as it is` : ''}.`;
+  if (!on && damaged) {
+    return { title: 'Clear the unreadable hand-back record?', confirmLabel: 'Clear record', danger: true,
+      message: `${only} Switcher will use its accounts again without reconnecting Codex. Codex may still hold a Switcher account’s login.` };
+  }
   return on
     ? { title: `Hand this ${machine}'s tools back to their providers?`, confirmLabel: 'Hand back', danger: true,
       message: `${only} Switcher removes its entry from Codex’s config.toml and restores Claude Desktop’s settings. This ${machine} stops sharing${host ? ` and stops using ${host}'s accounts` : ''}. Switcher then routes nothing and uses none of its accounts until you set it up again.` }
@@ -99,18 +103,20 @@ export function createHandback({ api, confirm = async () => true, toast = () => 
   function html() {
     const on = !!status?.handed_back;
     const { machine, host } = scope();
-    const sub = on
-      ? 'Switcher uses none of its accounts: nothing is routed, refreshed or switched. You can remove Switcher now, or set it up again.'
+    const sub = status?.damaged
+      ? 'The hand-back record could not be read. Switcher uses none of its accounts. Turning hand-back off clears the record without reconnecting Codex.'
+      : on ? 'Switcher uses none of its accounts. Nothing is routed, refreshed or switched.'
       : 'Before you remove Switcher: hand back your tools. This removes Switcher’s entry from Codex’s config.toml. Turning this off sets everything up again.';
     const only = `Only this ${machine}'s Switcher changes${host ? `; ${escape(host)}'s Switcher stays as it is` : ''}.`;
     return `<div class="settings-card handback-card">
       <div class="set-card-head"><h3>Hand back to the providers</h3><p class="settings-sub">${sub} ${only}</p></div>
       <div class="settings-row">
-        <div><strong>Hand back on this ${machine}</strong><span class="dim">${status?.incomplete ? 'Stopped halfway; turn it off to set Switcher up again, then hand back again' : on ? 'On' : 'Off'}</span></div>
+        <div><strong>Hand back on this ${machine}</strong><span class="dim">${status?.incomplete ? 'Stopped halfway' : on ? 'On' : 'Off'}</span></div>
         <label class="switch-wrap"><input type="checkbox" data-handback-switch aria-label="Hand every tool back to its provider" ${on ? 'checked' : ''} ${busy || !status ? 'disabled' : ''}><span class="switch-visual"></span></label>
       </div>
       ${busy ? `<p class="settings-sub" role="status">${on ? 'Setting Switcher up again…' : 'Handing your tools back…'}</p>` : ''}
       ${error ? `<p class="remote-error" role="alert">${escape(error)}</p>` : ''}
+      ${status?.codex_path ? `<p class="settings-sub">Codex config.toml <code>${escape(status.codex_path)}</code></p>` : ''}
       ${stepsHTML(status?.steps)}
       ${on && status?.steps?.some(s => s.tool === 'claude-desktop' && s.outcome === 'done')
         ? '<p class="set-foot">Claude Desktop keeps running through Switcher, on its own login, until you restart it.</p>' : ''}
@@ -124,7 +130,7 @@ export function createHandback({ api, confirm = async () => true, toast = () => 
   // set hands back (true) or sets Switcher up again (false).
   async function set(on) {
     if (busy) return false;
-    if (!await confirm(handbackQuestion(on, scope()))) {
+    if (!await confirm(handbackQuestion(on, { ...scope(), damaged: status?.damaged }))) {
       render();
       return false;
     }
@@ -135,7 +141,7 @@ export function createHandback({ api, confirm = async () => true, toast = () => 
       const answer = await post({ enabled: on });
       status = answer.handback || status;
       if (answer.warning) error = answer.warning;
-      toast(status?.already_off ? 'Hand-back was already off' : on ? 'Your tools are handed back' : 'Switcher is set up again');
+      toast(status?.already_off ? 'Hand-back was already off' : on ? 'Your tools are handed back' : 'Hand-back is off');
       return true;
     } catch (e) {
       error = e.message || 'That did not work.';

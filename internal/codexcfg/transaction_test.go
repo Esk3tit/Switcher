@@ -451,3 +451,10 @@ func TestCodexTrackedFilesArePrivateAndLockSerializes(t *testing.T) {
 		t.Fatalf("journal after concurrent writers: %v, %+v", err, j)
 	}
 }
+
+func TestRejectRawParentSegment(t *testing.T) {
+	dir := t.TempDir()
+	if err := InstallAt(dir+"/child/../config.toml", 8787); err == nil {
+		t.Fatal("cleaned raw .. before the no-follow walk")
+	}
+}

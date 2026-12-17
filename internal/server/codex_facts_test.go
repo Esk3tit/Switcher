@@ -21,7 +21,7 @@ func codexAPI(t *testing.T, path string) (*API, string) {
 	t.Helper()
 	t.Setenv("CODEX_HOME", filepath.Dir(path))
 	a := &API{Settings: settings.New(t.TempDir()), CodexConfigPath: path, Port: 8787,
-		Handback: handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(path, 8787)})}
+		Handback: handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(path, 8787, nil)})}
 	mux := http.NewServeMux()
 	a.Register(mux)
 	srv := httptest.NewServer(mux)
@@ -54,7 +54,7 @@ func codexConfiguration(t *testing.T, url string) map[string]any {
 // A file that does not parse selects nothing Switcher can know: a second
 // model_provider line is not the first one's provider.
 func TestCodexSelectionComesOnlyFromAParsedFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
+	path := filepath.Join(codexTempDir(t), "config.toml")
 	writeConfig(t, path, "model_provider = \"openai\"\nmodel_provider = \"ollama\"\n")
 	_, url := codexAPI(t, path)
 	config := codexConfiguration(t, url)
@@ -77,7 +77,7 @@ func TestCodexSelectionComesOnlyFromAParsedFile(t *testing.T) {
 // The address a result names is the one in the file, not the one this
 // Switcher would write.
 func TestCodexResultsNameTheAddressInTheFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
+	path := filepath.Join(codexTempDir(t), "config.toml")
 	// The user's own selection line, with no entry, comes back after undo.
 	writeConfig(t, path, "model_provider = \"switcher\"\n")
 	_, url := codexAPI(t, path)
@@ -102,21 +102,21 @@ func TestCodexResultsNameTheAddressInTheFile(t *testing.T) {
 // share one formatter.
 func TestHandBackRefusalsNameTheSelection(t *testing.T) {
 	// An interrupted undo with three quote marks in a comment.
-	path := filepath.Join(t.TempDir(), "config.toml")
+	path := filepath.Join(codexTempDir(t), "config.toml")
 	setUp(t, path, "model_provider = \"openai\"\n")
 	interrupt(t, path, "restore")
 	raw, _ := os.ReadFile(path)
 	writeConfig(t, path, string(raw)+"# use ''' here\n")
-	m := handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(path, 8787)})
+	m := handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(path, 8787, nil)})
 	_, err := m.HandBack(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "selects Switcher") || !strings.Contains(err.Error(), "three quote marks in a row") {
 		t.Fatalf("hand-back: %v", err)
 	}
 
 	// Handed back, then three quote marks added before setting up again.
-	path = filepath.Join(t.TempDir(), "config.toml")
+	path = filepath.Join(codexTempDir(t), "config.toml")
 	setUp(t, path, "model_provider = \"openai\"\n")
-	m = handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(path, 8787)})
+	m = handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(path, 8787, nil)})
 	if _, err := m.HandBack(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestHandBackRefusalsNameTheSelection(t *testing.T) {
 
 // A failure that is not one of the known refusals keeps its cause.
 func TestCodexFailuresKeepTheirCause(t *testing.T) {
-	dir := t.TempDir()
+	dir := codexTempDir(t)
 	path := filepath.Join(dir, "config.toml")
 	writeConfig(t, path, "model_provider = \"openai\"\n")
 	// The config path is a directory: Switcher cannot read it as a file.
@@ -166,7 +166,7 @@ func TestCodexFailuresKeepTheirCause(t *testing.T) {
 // While Switcher is handed back nothing offers or does pointing Codex at
 // it, and hand-back's own way back still does.
 func TestHandedBackCodexIsNotOfferedOrConfigured(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
+	path := filepath.Join(codexTempDir(t), "config.toml")
 	setUp(t, path, "model_provider = \"openai\"\n")
 	_, url := codexAPI(t, path)
 	if code, out, errOut := runCLI(t, url, "hand-back", "on", "--yes"); code != 0 {
@@ -203,7 +203,7 @@ func TestHandedBackCodexIsNotOfferedOrConfigured(t *testing.T) {
 }
 
 func TestUndoBareSwitcherSelection(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
+	path := filepath.Join(codexTempDir(t), "config.toml")
 	writeConfig(t, path, switcherLine)
 	_, url := codexAPI(t, path)
 	for _, flag := range []string{"--undo", "--remove-legacy"} {
@@ -219,8 +219,8 @@ func TestUndoBareSwitcherSelection(t *testing.T) {
 }
 
 func TestCodexCommandsRefuseDifferentProfile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	other := filepath.Join(t.TempDir(), "other + #&?", "config.toml")
+	path := filepath.Join(codexTempDir(t), "config.toml")
+	other := filepath.Join(codexTempDir(t), "other + #&?", "config.toml")
 	if err := os.Mkdir(filepath.Dir(other), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -232,9 +232,9 @@ func TestCodexCommandsRefuseDifferentProfile(t *testing.T) {
 	t.Setenv("CODEX_HOME", filepath.Dir(other))
 	rules := codexMessageRules(t)
 	for _, args := range [][]string{
-		{"install"}, {"install", "--reselect"}, {"uninstall"}, {"uninstall", "--legacy-remove"},
+		{"install"}, {"install", "--reselect"},
 		{"setup"}, {"setup", "codex"}, {"setup", "codex", "--reselect"},
-		{"setup", "codex", "--undo"}, {"setup", "codex", "--remove-legacy"}, {"setup", "codex", "--test"},
+		{"setup", "codex", "--test"},
 	} {
 		code, out, e := runCLI(t, url, append(args, "--json")...)
 		var answer struct{ Error string }
@@ -254,4 +254,78 @@ func TestCodexCommandsRefuseDifferentProfile(t *testing.T) {
 			t.Errorf("changed %s: %q %v %v", file, data, entries, err)
 		}
 	}
+}
+
+func TestHandBackNamesBothProfiles(t *testing.T) {
+	path := filepath.Join(codexTempDir(t), "config.toml")
+	setUp(t, path, "")
+	_, url := codexAPI(t, path)
+	caller := filepath.Join(codexTempDir(t), "config.toml")
+	writeConfig(t, caller, switcherLine)
+	t.Setenv("CODEX_HOME", filepath.Dir(caller))
+	code, out, e := runCLI(t, url, "hand-back", "on", "--yes", "--json")
+	var got struct {
+		Handback handback.Status
+		Caller   struct {
+			Path    string `json:"config_path"`
+			Selects bool   `json:"still_selects_switcher"`
+		} `json:"caller_codex"`
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &got) != nil || !got.Handback.HandedBack || got.Handback.CodexPath != path || !got.Caller.Selects || got.Caller.Path != caller {
+		t.Fatal(code, out, e)
+	}
+	if code, out, e := runCLI(t, url, "hand-back", "on", "--yes"); code != 0 || !strings.Contains(out, path) || !strings.Contains(out, caller) || !strings.Contains(out, "still selects Switcher") || strings.Contains(out, "can be removed") {
+		t.Fatal(code, out, e)
+	}
+	if code, out, e := runCLI(t, url, "hand-back"); code != 0 || !strings.Contains(out, path) {
+		t.Fatal(code, out, e)
+	}
+	t.Setenv("CODEX_HOME", caller+".missing")
+	if code, out, e := runCLI(t, url, "hand-back", "on", "--yes", "--json"); code != 0 || !strings.Contains(out, `"caller_codex":{"error":`) {
+		t.Fatal(code, out, e)
+	}
+}
+
+func TestProfileGuards(t *testing.T) {
+	dir := codexTempDir(t)
+	path := filepath.Join(dir, "Profile", "config.toml")
+	a := &API{CodexConfigPath: path}
+	mux := http.NewServeMux()
+	a.Register(mux)
+	post := func(route string, want int, reason string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, setupRequest(http.MethodPost, "/api/cli-setup/codex/"+route, "127.0.0.1:1234"))
+		if w.Code != want || !strings.Contains(w.Body.String(), reason) {
+			t.Fatal(route, w.Code, w.Body.String())
+		}
+	}
+	post("install/profile?config_path="+filepath.Join(dir, "profile", "config.toml"), 409, path)
+	for _, op := range []string{"restore", "remove-legacy"} {
+		post(op+"/profile?config_path="+path, 404, "")
+	}
+	a.CodexConfigPath = ""
+	a.CodexConfigError = os.ErrPermission
+	a.Handback = handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles("", 8787, a.CodexConfigError)})
+	for _, op := range []string{"install", "reselect", "restore", "remove-legacy", "test"} {
+		post(op, 409, "permission denied")
+	}
+	if st := a.codexStatus(); len(st.Offers) > 0 || !strings.Contains(st.Refusal, "permission denied") {
+		t.Fatal(st)
+	}
+	st, err := a.Handback.HandBack(t.Context())
+	if err != nil || !st.HandedBack || st.CodexPath != "" || !strings.Contains(st.Steps[0].Message, "not checked") || !strings.Contains(st.Steps[0].Message, "permission denied") {
+		t.Fatal(st, err)
+	}
+}
+
+// Like the server, fixtures pass resolved paths to the file editor.
+// macOS commonly puts temporary directories under the /var symlink.
+func codexTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
