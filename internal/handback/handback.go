@@ -364,32 +364,39 @@ func checkProfileDirectory(dir string) error {
 	}
 }
 
-// Never resolve the recorded path again. A replacement link could
-// redirect both sides of the comparison to a different profile.
-func (m *Manager) checkProfile(rec *record) (string, error) {
-	current, err := "", codexcfg.ErrNoProfile
-	if m.deps.Codex != nil {
-		current, err = m.deps.Codex.Profile()
+func (m *Manager) profile() (string, error) {
+	if m.deps.Codex == nil {
+		return "", codexcfg.ErrNoProfile
 	}
+	return m.deps.Codex.Profile()
+}
+
+// bindProfile ties the transition to the profile this Switcher manages, or
+// sets why Codex is skipped. It never resolves the recorded path again: a
+// replacement link could redirect both sides to a different profile.
+func (t *transition) bindProfile() error {
+	recorded := t.rec.CodexPath
+	current, err := t.profile()
 	if err != nil {
-		if rec.CodexPath != "" {
-			return "", fmt.Errorf("Switcher stays handed back. The record names %q. Codex was not checked: %w", rec.CodexPath, err)
+		if recorded != "" {
+			return fmt.Errorf("Switcher stays handed back. The record names %q. Codex was not checked: %w", recorded, err)
 		}
-		return "Codex was not checked: " + err.Error(), nil
+		t.skip = "Codex was not checked: " + err.Error()
+		return nil
 	}
-	if rec.CodexPath != "" && current != rec.CodexPath {
-		return "", fmt.Errorf("Switcher stays handed back. The record names %q and this Switcher manages %q.", rec.CodexPath, current)
+	if recorded != "" && current != recorded {
+		return fmt.Errorf("Switcher stays handed back. The record names %q and this Switcher manages %q.", recorded, current)
 	}
-	if err := checkProfileDirectory(filepath.Dir(current)); err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("Could not check the Codex profile %q: %w", current, err)
-		}
-		if rec.hasCodexClaim() {
-			return "The recorded Codex directory is gone. Codex was skipped. " + loginWarning, nil
-		}
+	err = checkProfileDirectory(filepath.Dir(current))
+	switch {
+	case err != nil && !errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("Could not check the Codex profile %q: %w", current, err)
+	case err != nil && t.rec.hasCodexClaim():
+		t.skip = "The recorded Codex directory is gone. Codex was skipped. " + loginWarning
+	default:
+		t.rec.CodexPath = current
 	}
-	rec.CodexPath = current
-	return "", nil
+	return nil
 }
 
 // The record's removal is the durable decision to resume. Neither a
@@ -509,35 +516,19 @@ func (m *Manager) HandBack(ctx context.Context) (Status, error) {
 	defer m.endTransition()
 	t := &transition{Manager: m, rec: record{Phase: "handing_back", Since: m.deps.Now().UTC()}}
 	if prev := m.current(); prev != nil {
-		if !prev.codexProven() {
-			return m.Status(), errors.New("Switcher could not verify the recorded Codex changes. Switcher stays handed back. hand-back off clears the record.")
-		}
-		switch prev.Phase {
-		case "damaged":
-			return m.Status(), errors.New("The hand-back record could not be read. Switcher stays handed back.")
-		case "handed_back":
-			// A repeated on must not report success for a login that moved
-			// to the keyring. Do not reclaim a completed hand-back.
-			if prev.CodexLogin != "" {
-				rec := *prev
-				if _, err := m.checkProfile(&rec); err != nil {
-					return m.Status(), err
-				}
-				login, err := m.deps.Codex.ReadLogin()
-				if err != nil || login.Store != "file" {
-					return m.Status(), errors.New("Switcher cannot verify the recorded file login. Switcher stays handed back. hand-back off clears the record.")
-				}
-			}
-			return m.Status(), nil
-		}
 		t.rec = *prev
-		// Only a Codex claim ties a retry to the recorded profile.
-		if !prev.hasCodexClaim() {
-			t.rec.CodexPath = ""
+		switch {
+		case prev.Phase == "damaged":
+			return m.Status(), errors.New("The hand-back record could not be read. Switcher stays handed back.")
+		case !prev.codexProven():
+			return m.Status(), errors.New("Switcher could not verify the recorded Codex changes. Switcher stays handed back. hand-back off clears the record.")
+		case prev.Phase == "handed_back":
+			return m.Status(), t.confirmLogin()
+		case !prev.hasCodexClaim():
+			t.rec.CodexPath = "" // only a Codex claim ties a retry to the recorded profile
 		}
 	}
-	var err error
-	if t.skip, err = m.checkProfile(&t.rec); err != nil {
+	if err := t.bindProfile(); err != nil {
 		return m.Status(), err
 	}
 	if t.skip != "" && t.rec.hasCodexClaim() {
@@ -687,6 +678,7 @@ func (t *transition) handBackCodex(ctx context.Context) error {
 		t.note("codex", "unchanged", strings.TrimSpace("Codex was not set up to use Switcher. "+codexcfg.Selection(status)))
 	}
 
+	const neverRan = "Codex has not run on this computer, so it gets no login; run codex login if you install it."
 	login, err := c.ReadLogin()
 	if err != nil {
 		return fmt.Errorf("could not read Codex's login: %w", err)
@@ -704,7 +696,7 @@ func (t *transition) handBackCodex(ctx context.Context) error {
 	case !c.HasRun():
 		// A login nobody uses would only rotate alongside Switcher's copy
 		// once Codex is installed.
-		t.note("codex-login", "skipped", "Codex has not run on this computer, so it gets no login; run codex login if you install it.")
+		t.note("codex-login", "skipped", neverRan)
 		return nil
 	}
 	account, ok, err := t.deps.Accounts.SelectedCodex(ctx)
@@ -722,15 +714,14 @@ func (t *transition) handBackCodex(ctx context.Context) error {
 	}
 	written, err := c.WriteLogin(codexcfg.AuthTokens{IDToken: account.Token.IDToken, AccessToken: account.Token.AccessToken,
 		RefreshToken: account.Token.RefreshToken, AccountID: account.Token.AccountID})
-	if errors.Is(err, codexcfg.ErrNoCodex) {
+	if err != nil && !errors.Is(err, codexcfg.ErrLoginWriteUncertain) {
 		t.rec.CodexLogin = ""
-		t.note("codex-login", "skipped", "Codex has not run on this computer, so it gets no login; run codex login if you install it.")
+	}
+	if errors.Is(err, codexcfg.ErrNoCodex) {
+		t.note("codex-login", "skipped", neverRan)
 		return nil
 	}
 	if err != nil {
-		if !errors.Is(err, codexcfg.ErrLoginWriteUncertain) {
-			t.rec.CodexLogin = ""
-		}
 		return fmt.Errorf("could not give Codex a login: %w", err)
 	}
 	t.rec.CodexLoginDigest = written
@@ -791,8 +782,7 @@ func (m *Manager) SetUp(ctx context.Context) (Status, error) {
 		return t.finish(), nil
 	}
 	if t.rec.CodexPath != "" {
-		var err error
-		if t.skip, err = m.checkProfile(&t.rec); err != nil {
+		if err := t.bindProfile(); err != nil {
 			return m.Status(), err
 		}
 	}

@@ -30,6 +30,26 @@ func writeTestFile(t *testing.T, path, content string) {
 	}
 }
 
+func remove(t *testing.T, path string) {
+	t.Helper()
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// arrange changes what a hand-back left before the next action.
+type arrange func(*testing.T, *fixture)
+
+func asLeft(*testing.T, *fixture) {}
+
+func noLogin(t *testing.T, f *fixture) { remove(t, codexcfg.AuthPath(f.codexPath)) }
+
+func noAccount(_ *testing.T, f *fixture) { clear(f.accounts.accounts) }
+
+func holding(login string) arrange {
+	return func(t *testing.T, f *fixture) { writeTestFile(t, codexcfg.AuthPath(f.codexPath), login) }
+}
+
 // replaceWithLink moves path aside and links it to target instead.
 func replaceWithLink(t *testing.T, path, target string) {
 	t.Helper()
@@ -127,54 +147,43 @@ type observedProfile struct {
 func (c *observedProfile) Profile() (string, error) { c.checked = true; return c.Codex.Profile() }
 
 func TestUnverifiedHandBackRefusesBeforeAnyChange(t *testing.T) {
-	for _, kind := range []string{"legacy complete", "legacy interrupted", "entry only", "no digest", "no file", "own login", "would roll back", "directory gone"} {
-		t.Run(kind, func(t *testing.T) {
+	noPath := func(r *record) { r.CodexPath = "" }
+	noDigest := func(r *record) { r.CodexLoginDigest = "" }
+	proven := func(*record) {}
+	for _, c := range []struct {
+		name    string
+		record  func(*record)
+		arrange arrange
+	}{
+		{"legacy complete", func(r *record) { r.CodexPath, r.Phase = "", "handed_back" }, asLeft},
+		{"legacy interrupted", noPath, asLeft},
+		{"entry only", func(r *record) { r.CodexPath, r.CodexLogin, r.CodexLoginDigest = "", "", "" }, asLeft},
+		{"no digest", noDigest, asLeft},
+		{"no file", noDigest, noLogin},
+		{"own login", noDigest, holding(`{"tokens":{"refresh_token":"own","account_id":"acct"}}`)},
+		{"would roll back", noDigest, func(_ *testing.T, f *fixture) {
+			f.desktop.configured, f.desktop.restoreErr = true, errors.New("stopped")
+		}},
+		{"directory gone", proven, func(t *testing.T, f *fixture) { remove(t, filepath.Dir(f.codexPath)) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			f, m, _ := handedBackWithCodexLogin(t)
 			r := *m.current()
 			r.Phase = "handing_back"
-			switch kind {
-			case "legacy complete":
-				r.CodexPath = ""
-				r.Phase = "handed_back"
-			case "legacy interrupted":
-				r.CodexPath = ""
-			case "entry only":
-				r.CodexPath = ""
-				r.CodexLogin = ""
-				r.CodexLoginDigest = ""
-			case "directory gone":
-				if err := os.RemoveAll(filepath.Dir(f.codexPath)); err != nil {
-					t.Fatal(err)
-				}
-			default:
-				r.CodexLoginDigest = ""
-				if kind == "no file" {
-					if err := os.Remove(codexcfg.AuthPath(f.codexPath)); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if kind == "own login" {
-					writeTestFile(t, codexcfg.AuthPath(f.codexPath), `{"tokens":{"refresh_token":"own","account_id":"acct"}}`)
-				}
-				if kind == "would roll back" {
-					f.desktop.configured = true
-					f.desktop.restoreErr = errors.New("stopped")
-				}
-			}
+			c.record(&r)
+			c.arrange(t, f)
 			setCheckpoint(t, f, r)
 			deps := f.deps()
 			accounts := &observedAccounts{Accounts: f.accounts}
-			deps.Accounts = accounts
-			c := &observedProfile{Codex: f.codex}
-			deps.Codex = c
-			m = New(f.dir, deps)
+			codex := &observedProfile{Codex: f.codex}
+			deps.Accounts, deps.Codex = accounts, codex
 			path := filepath.Join(f.dir, "handback.json")
 			before := readText(t, path)
-			st, err := m.HandBack(t.Context())
+			st, err := New(f.dir, deps).HandBack(t.Context())
 			if err == nil || !st.HandedBack || accounts.resumed || !strings.Contains(err.Error(), "hand-back off") {
 				t.Error("did not refuse early")
 			}
-			if kind != "directory gone" && c.checked {
+			if c.name != "directory gone" && codex.checked {
 				t.Error("consulted the unverified profile")
 			}
 			if readText(t, path) != before {
@@ -185,62 +194,60 @@ func TestUnverifiedHandBackRefusesBeforeAnyChange(t *testing.T) {
 }
 
 func TestLoginRecoveryEvidence(t *testing.T) {
-	for _, kind := range []string{"missing", "matching", "own", "key", "other", "removed", "missing account", "unreadable", "config symlink", "auth symlink", "invalid config", "unknown id", "signed out", "refreshed"} {
-		t.Run(kind, func(t *testing.T) {
-			f, m, acct := handedBackWithCodexLogin(t)
+	const digest, noDigest = true, false
+	for _, c := range []struct {
+		name    string
+		digest  bool
+		arrange arrange
+		want    loginVerdict
+	}{
+		{"missing", noDigest, noLogin, loginAbsent},
+		{"matching", noDigest, asLeft, loginOurs},
+		{"own", noDigest, holding(`{"tokens":{"refresh_token":"own","account_id":"acct"}}`), loginUnknown},
+		{"key", noDigest, holding(`{"OPENAI_API_KEY":"mock","tokens":{"refresh_token":"switcher-r","account_id":"acct"}}`), loginUnknown},
+		{"other", digest, holding(`{"tokens":{"refresh_token":"own","account_id":"other"}}`), loginAbsent},
+		{"removed", digest, noAccount, loginUnknown},
+		{"missing account", noDigest, noAccount, loginUnknown},
+		{"unreadable", digest, holding("{"), loginUnknown},
+		{"config symlink", digest, func(t *testing.T, f *fixture) { replaceWithLink(t, f.codexPath, f.codexPath+"-old") }, loginUnknown},
+		{"auth symlink", digest, func(t *testing.T, f *fixture) {
+			auth := codexcfg.AuthPath(f.codexPath)
+			replaceWithLink(t, auth, auth+"-old")
+		}, loginUnknown},
+		{"invalid config", digest, func(t *testing.T, f *fixture) { writeTestFile(t, f.codexPath, "x = [") }, loginUnknown},
+		{"unknown id", digest, func(t *testing.T, f *fixture) {
+			acct := *f.accounts.selected
+			acct.Token.AccountID = ""
+			f.accounts.accounts[acct.ID] = acct
+			holding(`{"tokens":{"refresh_token":"other"}}`)(t, f)
+		}, loginUnknown},
+		{"signed out", digest, asLeft, loginOurs},
+		{"refreshed", digest, holding(`{"tokens":{"refresh_token":"new","account_id":"acct"}}`), loginRefreshed},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, m, _ := handedBackWithCodexLogin(t)
 			r := *m.current()
 			r.CodexConfig = ""
-			auth := codexcfg.AuthPath(f.codexPath)
-			switch kind {
-			case "missing", "matching", "own", "key", "missing account":
+			if !c.digest {
 				r.CodexLoginDigest = ""
 			}
-			switch kind {
-			case "missing":
-				if err := os.Remove(auth); err != nil {
-					t.Fatal(err)
-				}
-			case "own":
-				writeTestFile(t, auth, `{"tokens":{"refresh_token":"own","account_id":"acct"}}`)
-			case "key":
-				writeTestFile(t, auth, `{"OPENAI_API_KEY":"mock","tokens":{"refresh_token":"switcher-r","account_id":"acct"}}`)
-			case "other":
-				writeTestFile(t, auth, `{"tokens":{"refresh_token":"own","account_id":"other"}}`)
-			case "removed", "missing account":
-				delete(f.accounts.accounts, acct.ID)
-			case "unreadable":
-				writeTestFile(t, auth, "{")
-			case "invalid config":
-				writeTestFile(t, f.codexPath, "x = [")
-			case "config symlink", "auth symlink":
-				p := f.codexPath
-				if kind == "auth symlink" {
-					p = auth
-				}
-				replaceWithLink(t, p, p+"-old")
-			case "unknown id":
-				acct.Token.AccountID = ""
-				f.accounts.accounts[acct.ID] = acct
-				writeTestFile(t, auth, `{"tokens":{"refresh_token":"other"}}`)
-			case "refreshed":
-				writeTestFile(t, auth, `{"tokens":{"refresh_token":"new","account_id":"acct"}}`)
-			}
+			auth := codexcfg.AuthPath(f.codexPath)
+			c.arrange(t, f)
 			before, _ := os.ReadFile(auth)
 			m = setCheckpoint(t, f, r)
 			st, err := m.SetUp(t.Context())
 			if err != nil || st.HandedBack {
 				t.Fatalf("off failed: %v", err)
 			}
-			took := kind == "matching" || kind == "signed out" || kind == "refreshed"
-			warn := !took && kind != "missing" && kind != "other"
-			if strings.Contains(stepText(st), "may still hold") != warn || strings.Contains(stepText(st), "codex login to give it one") != took {
+			took := c.want == loginOurs || c.want == loginRefreshed
+			if strings.Contains(stepText(st), "may still hold") != (c.want == loginUnknown) || strings.Contains(stepText(st), "codex login to give it one") != took {
 				t.Error("incorrect recovery notice")
 			}
-			got, e := os.ReadFile(auth)
-			if (took || kind == "missing") != os.IsNotExist(e) || (!took && string(got) != string(before)) {
+			got, err := os.ReadFile(auth)
+			if gone := took || before == nil; os.IsNotExist(err) != gone || !gone && string(got) != string(before) {
 				t.Error("unexpected login change")
 			}
-			if (len(f.accounts.adopted) > 0) != (kind == "refreshed") {
+			if (len(f.accounts.adopted) > 0) != (c.want == loginRefreshed) {
 				t.Error("unexpected adoption")
 			}
 		})

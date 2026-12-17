@@ -1,10 +1,12 @@
 package handback
 
 import (
+	"cmp"
 	"errors"
 	"slices"
 
 	"switcher/internal/codexcfg"
+	"switcher/internal/store"
 )
 
 var errLoginUnverified = errors.New("the recorded Codex login could not be verified")
@@ -18,14 +20,29 @@ func (t *transition) reclaim() error {
 	if !t.rec.codexProven() {
 		return errLoginUnverified
 	}
-	result, err := t.takeBackCodexLogin()
+	verdict, err := t.takeBackCodexLogin()
 	if err != nil {
 		return err
 	}
-	if result == loginUnknown {
+	if verdict == loginUnknown {
 		return errLoginUnverified
 	}
 	t.rec.CodexLogin, t.rec.CodexLoginDigest = "", ""
+	return nil
+}
+
+// A repeated on must not report success for a login that moved to the
+// keyring, but does not reclaim a completed hand-back either.
+func (t *transition) confirmLogin() error {
+	if t.rec.CodexLogin == "" {
+		return nil
+	}
+	if err := t.bindProfile(); err != nil {
+		return err
+	}
+	if _, ok := t.readFileLogin(); !ok {
+		return errors.New("Switcher cannot verify the recorded file login. Switcher stays handed back. hand-back off clears the record.")
+	}
 	return nil
 }
 
@@ -33,16 +50,16 @@ func (t *transition) reverseLogin() error {
 	if t.rec.CodexLogin == "" {
 		return nil
 	}
-	result, err := t.takeBackCodexLogin()
+	verdict, err := t.takeBackCodexLogin()
 	if err != nil {
 		return err
 	}
-	switch result {
+	switch verdict {
 	case loginUnknown:
 		t.note("codex-login", "warning", loginWarning)
-	case loginTaken, loginAdopted:
+	case loginOurs, loginRefreshed:
 		message := "Switcher took back the login it gave Codex"
-		if result == loginAdopted {
+		if verdict == loginRefreshed {
 			message += ", with the tokens Codex refreshed meanwhile"
 		}
 		message += "."
@@ -54,76 +71,100 @@ func (t *transition) reverseLogin() error {
 	return nil
 }
 
-type loginResult int
+// loginVerdict says whose login Codex holds, and so what may happen to it.
+type loginVerdict int
 
 const (
-	loginAbsent  loginResult = iota // gone, or clearly another account
-	loginUnknown                    // cannot establish ownership
-	loginTaken
-	loginAdopted
+	loginAbsent    loginVerdict = iota // gone, or clearly another account's: nothing to take back
+	loginUnknown                       // cannot establish ownership: leave it alone
+	loginOurs                          // remove it
+	loginRefreshed                     // adopt the tokens Codex refreshed, then remove it
 )
 
-// Verification failures leave the login alone. Once a proven reclaim
-// starts, an adoption or removal failure must keep the record for retry.
-func (t *transition) takeBackCodexLogin() (loginResult, error) {
-	c := t.deps.Codex
-	if t.rec.CodexPath == "" || c == nil {
-		return loginUnknown, nil
-	}
-	login, err := c.ReadLogin()
-	if err != nil || login.Store != "file" {
-		return loginUnknown, nil
-	}
+// judgeLogin weighs the login read from Codex's file storage against the
+// record and the account it names, nil when Switcher cannot supply that.
+func judgeLogin(rec *record, login codexcfg.Login, account *store.Account) loginVerdict {
 	if login.Digest() == "" {
-		return loginAbsent, nil
+		return loginAbsent
 	}
 	tokens, _, ok := login.Tokens()
-	if !ok || t.deps.Accounts == nil {
-		return loginUnknown, nil
-	}
-	account, err := t.deps.Accounts.Get(t.rec.CodexLogin)
-	if err != nil {
-		return loginUnknown, nil
+	if !ok || account == nil {
+		return loginUnknown
 	}
 	id := account.Token.AccountID
 	if (id != "" && tokens.AccountID != "" && tokens.AccountID != id) || !sameEmail(tokens.IDToken, account.Email) {
-		return loginAbsent, nil
-	}
-	if login.APIKey {
-		return loginUnknown, nil
+		return loginAbsent
 	}
 	sameToken := tokens.RefreshToken == account.Token.RefreshToken
 	switch {
-	case t.rec.CodexLoginDigest == "":
-		// A crash before the digest checkpoint can leave a file. The stored
-		// refresh token can identify that file, but cannot prove a refresh.
-		if !sameToken || t.removeCodexLogin(login.Digest()) != nil {
-			return loginUnknown, nil
+	case login.APIKey:
+		return loginUnknown
+	case rec.CodexLoginDigest == "" || id == "":
+		// Only an exact match identifies the file. A refresh cannot be
+		// told from a login of Codex's own.
+		if sameToken || login.Digest() == rec.CodexLoginDigest {
+			return loginOurs
 		}
-		return loginTaken, nil
-	case id == "":
-		if login.Digest() != t.rec.CodexLoginDigest && !sameToken {
-			return loginUnknown, nil
-		}
+		return loginUnknown
 	case tokens.AccountID == "":
+		return loginUnknown
+	case sameToken:
+		return loginOurs
+	}
+	return loginRefreshed
+}
+
+// takeBackCodexLogin carries out the verdict. Once a proven reclaim starts,
+// an adoption or removal failure must keep the record for retry.
+func (t *transition) takeBackCodexLogin() (loginVerdict, error) {
+	if t.rec.CodexPath == "" {
+		return loginUnknown, nil // the managed profile may not be the one it names
+	}
+	login, ok := t.readFileLogin()
+	if !ok {
 		return loginUnknown, nil
-	case !sameToken:
+	}
+	var account *store.Account
+	if t.deps.Accounts != nil {
+		if a, err := t.deps.Accounts.Get(t.rec.CodexLogin); err == nil {
+			account = &a
+		}
+	}
+	verdict := judgeLogin(&t.rec, login, account)
+	switch verdict {
+	case loginAbsent, loginUnknown:
+		return verdict, nil
+	case loginRefreshed:
+		tokens, _, _ := login.Tokens()
 		token := account.Token
 		token.IDToken, token.AccessToken, token.RefreshToken = tokens.IDToken, tokens.AccessToken, tokens.RefreshToken
 		token.ExpiresAt = jwtClaimsOf(tokens.AccessToken).Exp
 		if err := t.deps.Accounts.AdoptToken(t.rec.CodexLogin, token); err != nil {
-			return loginUnknown, err
+			return verdict, err
 		}
-		return loginAdopted, t.removeCodexLogin(login.Digest())
 	}
-	return loginTaken, t.removeCodexLogin(login.Digest())
+	err := t.removeCodexLogin(login.Digest())
+	if err != nil && t.rec.CodexLoginDigest == "" {
+		return loginUnknown, nil // never proven, so off may still finish with a warning
+	}
+	return verdict, err
+}
+
+// readFileLogin reads Codex's login; false when it cannot be read or is not
+// kept in auth.json, where Switcher could verify it.
+func (m *Manager) readFileLogin() (codexcfg.Login, bool) {
+	if m.deps.Codex == nil {
+		return codexcfg.Login{}, false
+	}
+	login, err := m.deps.Codex.ReadLogin()
+	return login, err == nil && login.Store == "file"
 }
 
 func (m *Manager) removeCodexLogin(read string) error {
 	if err := m.deps.Codex.RemoveLoginIfUnchanged(read); err != nil {
 		return err
 	}
-	if login, err := m.deps.Codex.ReadLogin(); err != nil || login.Store != "file" || login.Digest() != "" {
+	if login, ok := m.readFileLogin(); !ok || login.Digest() != "" {
 		return errors.New("could not confirm removal of Codex's login")
 	}
 	return nil
@@ -133,22 +174,17 @@ func (m *Manager) removeCodexLogin(read string) error {
 // the planner's own connecting offer without touching the configuration.
 func (t *transition) reportLegacyEntry() {
 	step := Step{Tool: "codex", Outcome: "warning", Message: "Codex was not reconnected. The hand-back record has no Codex path."}
-	reason := codexcfg.ErrNoProfile.Error()
-	if c := t.deps.Codex; c != nil {
-		if _, err := c.Profile(); err != nil {
-			reason = err.Error()
-		} else {
-			status := c.Check()
-			if status.ProviderKnown && status.Provider == "switcher" {
-				t.note("codex", "unchanged", "Codex already selects Switcher. Its config.toml was left unchanged.")
-				return
-			}
-			step.Offers = slices.DeleteFunc(status.Offers, func(o codexcfg.Offer) bool { return !o.Connects() })
-			reason = status.Refusal
-			if reason == "" {
-				reason = "The current configuration has no connecting action (" + status.Condition + ")."
-			}
+	var reason string
+	if _, err := t.profile(); err != nil {
+		reason = err.Error()
+	} else {
+		status := t.deps.Codex.Check()
+		if status.ProviderKnown && status.Provider == "switcher" {
+			t.note("codex", "unchanged", "Codex already selects Switcher. Its config.toml was left unchanged.")
+			return
 		}
+		step.Offers = slices.DeleteFunc(status.Offers, func(o codexcfg.Offer) bool { return !o.Connects() })
+		reason = cmp.Or(status.Refusal, "The current configuration has no connecting action ("+status.Condition+").")
 	}
 	if len(step.Offers) == 0 {
 		step.Message += " Setup is unavailable. " + reason
