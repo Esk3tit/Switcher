@@ -700,12 +700,15 @@ to `keyring` or `auto`.
   resolved directory or an ancestor was replaced by a symlink, restore
   the original before reversing hand-back. A different directory renamed
   into the same path passes this check.
-- A missing directory at the same path allows reversal without creating
-  it. If the record lists an entry or login, Switcher skips Codex and
-  warns. If a claimed directory disappears during a failed hand-back,
-  rollback keeps the record and leaves accounts stopped. Restore the
-  original folder before retrying. Reconnection never creates a missing
-  profile. It replaces any provider chosen in Codex during hand-back.
+- If the recorded directory is already missing when reversal starts,
+  Switcher skips Codex, warns about any recorded entry or login and
+  finishes without creating a folder. Reconnection replaces any provider
+  chosen in Codex during hand-back.
+- Moving or renaming the Codex folder during a hand-back command is
+  unsupported. Switcher cannot detect every move. If it detects that the
+  folder disappeared during login recovery or rollback, it keeps the
+  record and leaves accounts stopped. Restore the original folder before
+  retrying.
 - For a verified file login, Switcher takes back the login and adopts
   refreshed credentials. Signing in again with the same account counts
   as a refresh. With a recorded entry, Codex reconnects through Switcher.
@@ -724,6 +727,10 @@ to `keyring` or `auto`.
   handed back and names the private `auth.json.switcher-kept-…` copy.
   Keep both files private and check which login belongs to Codex before
   retrying.
+- If Switcher stops abruptly between moving `auth.json` aside and
+  deleting it, a private (`0600`) login copy may remain in the Codex
+  folder as `.switcher-auth-*` or `auth.json.switcher-kept-*`. Codex
+  ignores both names. Once Codex works, delete the leftover copies.
 - Login files that cannot be verified, including unreadable files, a
   deleted Switcher account and storage changed to `keyring` or `auto`,
   are left alone with a warning. The login and configuration are read

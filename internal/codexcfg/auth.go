@@ -174,7 +174,7 @@ var ErrNoCodex = errors.New("Codex has not run on this computer")
 var ErrLoginWriteUncertain = errors.New("the incomplete Codex login could not be removed")
 
 // ErrLoginKept names a file that could not safely be put back or removed.
-var ErrLoginKept = errors.New("Switcher kept a Codex login at")
+var ErrLoginKept = errors.New("Switcher kept a login as")
 
 // HasRun reports whether Codex has run here: its directory exists.
 func HasRun(configPath string) bool {
@@ -283,7 +283,7 @@ func (f *configFiles) removeLogin(matches func(*os.File) (bool, error)) error {
 	if file != nil {
 		stuck = errors.Join(stuck, file.Chmod(0600))
 	}
-	return fmt.Errorf("%w %q: %w", ErrLoginKept, filepath.Join(filepath.Dir(f.path), aside), errors.Join(err, stuck))
+	return fmt.Errorf("%w %q in your Codex folder: %w", ErrLoginKept, aside, errors.Join(err, stuck))
 }
 
 // openLogin returns no file unless it is a regular one this user owns.

@@ -682,3 +682,78 @@ func TestSetUpPreservesConcurrentLogin(t *testing.T) {
 		})
 	}
 }
+
+// The file can already select the original provider when the final sync fails.
+type uninstallSyncFailure struct {
+	Codex
+	syncErr error
+}
+
+func (c uninstallSyncFailure) Uninstall() error {
+	if err := c.Codex.Uninstall(); err != nil {
+		return err
+	}
+	if c.Check().Provider != "openai" {
+		return errors.New("previous provider was not restored")
+	}
+	return c.syncErr
+}
+
+func TestReviewUninstallSync(t *testing.T) {
+	f := newFixture(t)
+	failure := errors.New("disk sync failed")
+	f.codex = uninstallSyncFailure{f.codex, failure}
+	m := New(f.dir, f.deps())
+	st, err := m.HandBack(t.Context())
+	if !errors.Is(err, failure) || st.HandedBack || f.accounts.handedBack {
+		t.Fatalf("expected failed hand-back and completed rollback: %v", err)
+	}
+	final := f.codex.Check()
+	if final.Condition != "ready" || final.Provider != "switcher" {
+		t.Errorf("rollback left Codex selecting %q", final.Provider)
+	}
+	for _, text := range []string{err.Error(), stepText(st)} {
+		if !strings.Contains(text, codexcfg.Selection(final.Outcome)) || strings.Contains(text, `selects "openai"`) {
+			t.Errorf("stale rollback result: %s", text)
+		}
+	}
+	off, err := m.SetUp(t.Context())
+	if err != nil || !off.AlreadyOff || f.codex.Check().Condition != "ready" {
+		t.Errorf("later off: already_off=%t, Codex %s", off.AlreadyOff, f.codex.Check().Condition)
+	}
+}
+
+func TestReviewOffMoveNoEntry(t *testing.T) {
+	f, m, account := rotateLoginDuringRestore(t)
+	if err := f.codex.Uninstall(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.HandBack(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	before := m.current()
+	if before.CodexConfig != "" || before.CodexLoginDigest == "" {
+		t.Fatal("expected a verified login without an entry")
+	}
+	dir := filepath.Dir(f.codexPath)
+	moved := filepath.Join(t.TempDir(), "moved")
+	f.accounts.onAdopt = func() {
+		if err := os.Rename(dir, moved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := m.SetUp(t.Context())
+	if _, ok := f.accounts.adopted[account.ID]; !ok {
+		t.Fatal("did not reach adoption")
+	}
+	if _, statErr := os.Stat(filepath.Join(moved, "auth.json")); statErr != nil {
+		t.Fatal(statErr)
+	}
+	if err == nil || !st.HandedBack || !f.accounts.handedBack || !strings.Contains(err.Error(), loginWarning) || !strings.Contains(stepText(st), loginWarning) || strings.Contains(stepText(st), "signed out") {
+		t.Errorf("off after move: handed_back=%t, stopped=%t, signed_out=%t, warned=%t", st.HandedBack, f.accounts.handedBack, strings.Contains(stepText(st), "signed out"), strings.Contains(stepText(st), loginWarning))
+	}
+	rec := New(f.dir, f.deps()).current()
+	if rec == nil || rec.CodexPath != before.CodexPath || rec.CodexLogin != account.ID || rec.CodexLoginDigest != before.CodexLoginDigest {
+		t.Error("lost the recorded login claim")
+	}
+}

@@ -147,8 +147,15 @@ It does not edit the file or test the native CLI.
   kept. Preserve both files until you identify them. A `warning` means
   a step failed after hand-back turned off. An error with
   `handback.handed_back` true means accounts remain stopped.
-- A recorded path must match exactly. A missing directory at that same
-  path allows reversal without creating it. A 1.1.0 record has no path.
+- Moving or renaming the Codex folder during a hand-back command is
+  unsupported. Switcher keeps accounts stopped when it detects a move
+  during recovery, but some moves can go undetected.
+- If Switcher is killed after moving `auth.json` aside and before
+  deleting it, the Codex folder may contain a private (`0600`) copy
+  named `.switcher-auth-*` or `auth.json.switcher-kept-*`. Codex ignores
+  both. Delete leftover copies once Codex works.
+- A recorded path must match exactly. If that directory is already missing
+  when reversal starts, Switcher skips it. A 1.1.0 record has no path.
   Reversal leaves Codex's login and configuration alone. If a warning
   identifies a possible Switcher login, confirm its origin, quit Codex
   and delete `auth.json` only in that Codex folder. Avoid `codex logout`

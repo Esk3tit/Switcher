@@ -24,9 +24,7 @@ func (t *transition) reclaim() error {
 		return errLoginUnverified
 	}
 	verdict, err := t.takeBackCodexLogin()
-	// Adoption may have taken time. Keep the claim if the profile moved
-	// before we could confirm removal.
-	if err = errors.Join(err, t.requireClaimedProfile()); err != nil {
+	if err != nil {
 		return err
 	}
 	if verdict == loginUnknown {
@@ -124,6 +122,13 @@ func (t *transition) takeBackCodexLogin() (loginVerdict, error) {
 	if t.rec.CodexPath == "" {
 		return loginUnknown, nil // the managed profile may not be the one it names
 	}
+	verdict, err := t.takeBackFileLogin()
+	// A missing directory looks like an absent login. Recheck it after
+	// adoption and read-back before any caller accepts the removal.
+	return verdict, errors.Join(err, t.requireClaimedProfile())
+}
+
+func (t *transition) takeBackFileLogin() (loginVerdict, error) {
 	login, ok := t.readFileLogin()
 	if !ok {
 		return loginUnknown, nil

@@ -312,7 +312,10 @@ on`), `menu_usage_bars`,
   With a path but no digest, off can remove a file only for an existing
   account with the exact stored refresh token and no API key. It never
   adopts a login without a digest. A mismatched recorded path blocks off.
-  Report both paths. A missing directory at the same path is skipped.
+  Report both paths. A directory already missing at the same path when
+  off starts is skipped. Moving or renaming the Codex folder during a
+  hand-back command is unsupported. Switcher keeps accounts stopped
+  when it detects a move during recovery but cannot detect every move.
   A verified login for the same account is taken back even if the user
   signed in again. A recorded entry reconnects Codex and replaces a
   later provider choice. Without an entry Codex stays signed out.
@@ -320,8 +323,12 @@ on`), `menu_usage_bars`,
   When it says Codex is signed out, explain that the user can sign in
   again or connect with `switcher setup codex`. If rollback found the
   folder missing, restore the original folder before retrying. If the
-  error names an `auth.json.switcher-kept-…` copy, report its path.
+  error names a kept copy, report its filename in the Codex folder.
   Preserve both login files and never display their contents.
+  If Switcher is killed between moving `auth.json` aside and deleting
+  it, a private (`0600`) copy can remain in the Codex folder under
+  `.switcher-auth-*` or `auth.json.switcher-kept-*`. Codex ignores both.
+  Tell the user they can delete those leftover copies once Codex works.
   If Codex may still hold Switcher's login, explain that the user should
   first confirm it is Switcher's, quit Codex and delete `auth.json` in
   that Codex folder. Never use `codex logout` or `codex login` to clear

@@ -243,12 +243,18 @@ func TestLoginPutBackCollisionKeepsBothFiles(t *testing.T) {
 	if err := os.WriteFile(auth, []byte("earlier"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	original := filepath.Dir(auth)
+	moved := filepath.Join(t.TempDir(), "moved")
 	err = files.removeLogin(func(*os.File) (bool, error) {
+		if err := os.Rename(original, moved); err != nil {
+			t.Fatal(err)
+		}
+		auth = filepath.Join(moved, "auth.json")
 		return false, os.WriteFile(auth, []byte("later"), 0600)
 	})
 	paths, _ := filepath.Glob(auth + ".switcher-kept-*")
-	if len(paths) != 1 || !errors.Is(err, ErrLoginKept) || !strings.Contains(err.Error(), paths[0]) {
-		t.Fatalf("missing recovery path: %v", err)
+	if len(paths) != 1 || !errors.Is(err, ErrLoginKept) || !strings.Contains(err.Error(), filepath.Base(paths[0])) || strings.Contains(err.Error(), original) || !strings.Contains(err.Error(), "Codex folder") {
+		t.Fatalf("expected kept filename without a stale directory: %v", err)
 	}
 	for name, want := range map[string]string{auth: "later", paths[0]: "earlier"} {
 		got, err := os.ReadFile(name)

@@ -498,6 +498,7 @@ func (t *transition) requireClaimedProfile() error {
 // be put back keeps Switcher handed back, on record.
 func (t *transition) rollback(tool string, cause error) (Status, error) {
 	t.apply(true)
+	failed := len(t.steps)
 	t.note(tool, "failed", cause.Error())
 	err := t.reclaim()
 	if err == nil {
@@ -517,7 +518,14 @@ func (t *transition) rollback(tool string, cause error) (Status, error) {
 		t.setRecord(&t.rec)
 		return t.finish(), fmt.Errorf("%s: %w; rollback failed (%v), so Switcher stays handed back", tool, cause, err)
 	}
-	if err := t.reconnect(); err != nil {
+	err = t.reconnect()
+	if failure, ok := cause.(*codexError); ok && t.rec.CodexConfig != "" {
+		// A failed uninstall can already have changed the provider. Report
+		// the selection after rollback in both the error and the failed step.
+		failure.status = t.deps.Codex.Check().Outcome
+		t.steps[failed].Message = failure.Error()
+	}
+	if err != nil {
 		return t.finish(), fmt.Errorf("%s: %w. Hand-back is off. %v", tool, cause, err)
 	}
 	return t.finish(), &notHandedBack{tool: tool, err: cause}
@@ -665,16 +673,16 @@ func (t *transition) handBackCodex(ctx context.Context) error {
 	}
 	switch {
 	case status.Ownership == "tracked" || status.Ownership == "legacy_candidate":
-		before := t.rec.CodexConfig
 		if inUse {
+			before := t.rec.CodexConfig
 			t.rec.CodexConfig = kind
 			if err := t.checkpoint(); err != nil {
 				t.rec.CodexConfig = before
 				return err
 			}
 		}
+		// A sync can fail after removal. Keep the checkpoint for rollback.
 		if err := uninstall(); err != nil {
-			t.rec.CodexConfig = before
 			return &codexError{err, c.Check().Outcome}
 		}
 		t.note("codex", "done", gone+codexcfg.Selection(c.Check().Outcome))
