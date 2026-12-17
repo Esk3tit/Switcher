@@ -3,10 +3,12 @@ package handback
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"switcher/internal/codexcfg"
 	"switcher/internal/store"
@@ -552,5 +554,141 @@ func TestRecoveryRequiresLoginDigest(t *testing.T) {
 				t.Error("matching login stayed")
 			}
 		}
+	}
+}
+
+func TestMovedProfileStopsRollback(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		entry, login, replace bool
+	}{
+		{"both", true, true, false},
+		{"entry only", true, false, false},
+		{"login only", false, true, false},
+		{"replaced by file", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, m, _ := rotateLoginDuringRestore(t)
+			if !tc.login {
+				f.accounts.selected = nil
+			}
+			if !tc.entry {
+				if err := f.codex.Uninstall(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := filepath.Dir(f.codexPath)
+			dest := filepath.Join(t.TempDir(), "moved")
+			f.desktop.onRestore = func() {
+				if err := os.Rename(dir, dest); err != nil {
+					t.Fatal(err)
+				}
+				if tc.replace {
+					writeTestFile(t, dir, "replacement")
+				}
+			}
+			f.desktop.restoreErr = errors.New("restore failed")
+			st, err := m.HandBack(t.Context())
+			if err == nil || !st.HandedBack || !f.accounts.handedBack || !strings.Contains(stepText(st), loginWarning) || !strings.Contains(err.Error(), loginWarning) {
+				t.Error("rollback did not stop accounts and warn")
+			}
+			rec := New(f.dir, f.deps()).current()
+			if rec == nil || (rec.CodexConfig != "") != tc.entry || (rec.CodexLogin != "") != tc.login || (rec.CodexLoginDigest != "") != tc.login {
+				t.Error("rollback did not retain the recorded claims")
+			}
+			if tc.replace {
+				if readText(t, dir) != "replacement" {
+					t.Error("changed replacement file")
+				}
+			} else if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Error("rollback recreated the missing directory")
+			}
+			if tc.login {
+				if _, err := os.Stat(filepath.Join(dest, "auth.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestReconnectDoesNotRecreateMovedProfile(t *testing.T) {
+	f, m, _ := handedBackWithCodexLogin(t)
+	dir := filepath.Dir(f.codexPath)
+	f.desktop.onConfigure = func() {
+		if err := os.Rename(dir, dir+"-moved"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := m.SetUp(t.Context())
+	if err == nil || st.HandedBack || !strings.Contains(stepText(st), "not reconnected") {
+		t.Error("expected reconnect failure after resuming accounts")
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Error("reconnect recreated the missing directory")
+	}
+}
+
+type concurrentWriter struct {
+	Codex
+	rename func()
+}
+
+func (w concurrentWriter) RemoveLoginIfUnchanged(d string) error {
+	done := make(chan struct{})
+	go func() { defer close(done); w.rename() }()
+	err := w.Codex.RemoveLoginIfUnchanged(d)
+	<-done
+	return err
+}
+
+func TestSetUpPreservesConcurrentLogin(t *testing.T) {
+	for _, proof := range []bool{false, true} {
+		t.Run(fmt.Sprintf("digest=%t", proof), func(t *testing.T) {
+			f, m, _ := handedBackWithCodexLogin(t)
+			r := *m.current()
+			r.CodexConfig = ""
+			if !proof {
+				r.CodexLoginDigest = ""
+				r.Phase = "handing_back"
+			}
+			auth := codexcfg.AuthPath(f.codexPath)
+			original := readText(t, auth)
+			const independent = `{"OPENAI_API_KEY":"independent"}`
+			base := f.codex
+			for i := range 500 {
+				writeTestFile(t, auth, original)
+				writeTestFile(t, auth+".new", independent)
+				f.codex = concurrentWriter{base, func() {
+					start := time.Now()
+					for time.Since(start) < time.Duration(i%125)*time.Microsecond {
+					}
+					if err := os.Rename(auth+".new", auth); err != nil {
+						t.Error(err)
+					}
+				}}
+				m = setCheckpoint(t, f, r)
+				st, err := m.SetUp(t.Context())
+				if got, e := os.ReadFile(auth); e != nil || string(got) != independent {
+					t.Fatalf("round %d: lost independent login, handed back=%t, error=%v", i, st.HandedBack, err)
+				}
+			}
+		})
+	}
+}
+
+func TestProfileMovedDuringRollbackReclaim(t *testing.T) {
+	f, m, _ := rotateLoginDuringRestore(t)
+	dir := filepath.Dir(f.codexPath)
+	f.accounts.onAdopt = func() {
+		if err := os.Rename(dir, dir+"-moved"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.desktop.restoreErr = errors.New("restore failed")
+	st, err := m.HandBack(t.Context())
+	rec := New(f.dir, f.deps()).current()
+	if err == nil || !st.HandedBack || rec == nil || rec.CodexLogin == "" || rec.CodexLoginDigest == "" || !strings.Contains(stepText(st), loginWarning) {
+		t.Error("lost the login claim during reclaim")
 	}
 }

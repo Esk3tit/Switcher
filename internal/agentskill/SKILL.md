@@ -317,6 +317,11 @@ on`), `menu_usage_bars`,
   signed in again. A recorded entry reconnects Codex and replaces a
   later provider choice. Without an entry Codex stays signed out.
   Report the entire `notice` even on success, including the setup offer.
+  When it says Codex is signed out, explain that the user can sign in
+  again or connect with `switcher setup codex`. If rollback found the
+  folder missing, restore the original folder before retrying. If the
+  error names an `auth.json.switcher-kept-…` copy, report its path.
+  Preserve both login files and never display their contents.
   If Codex may still hold Switcher's login, explain that the user should
   first confirm it is Switcher's, quit Codex and delete `auth.json` in
   that Codex folder. Never use `codex logout` or `codex login` to clear

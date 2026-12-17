@@ -133,10 +133,10 @@ test('hand-back shows the checked file and the limits of a damaged record', asyn
 
 test('Accounts and Settings both confirm current damage and present the recovery result', async () => {
   for (const mounted of [false, true]) {
-    for (const outcome of ['damaged', 'mismatch', 'reconnect', 'missing']) {
+    for (const outcome of ['damaged', 'mismatch', 'reconnect', 'missing', 'signedOut']) {
       let status = { handed_back: true }, question;
       const notes = [];
-      const message = { damaged: "Codex may still hold a Switcher account's login.", mismatch: 'Switcher stays handed back. The record names A and this Switcher manages B.', reconnect: 'Hand-back is off. Codex was not reconnected.', missing: 'The recorded Codex directory is gone.' }[outcome];
+      const message = { signedOut: 'Codex is signed out: sign it in again or set it up with Switcher.', damaged: "Codex may still hold a Switcher account's login.", mismatch: 'Switcher stays handed back. The record names A and this Switcher manages B.', reconnect: 'Hand-back is off. Codex was not reconnected.', missing: 'The recorded Codex directory is gone.' }[outcome];
       const api = async (_, options = {}) => {
         if (!options.method) return status;
         if (outcome === 'mismatch') throw Object.assign(new Error(message), { body: { handback: status } });

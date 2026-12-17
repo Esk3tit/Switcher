@@ -598,6 +598,7 @@ func runHostAndHandBackFixtures() {
         fail("Unverified record confirmation omitted the login warning")
     }
     for (code, damaged, body, title, detail) in [
+        (200, false, #"{"notice":"Codex is signed out: sign it in again or set it up with Switcher.","handback":{"handed_back":false}}"#, "Hand-back is off", "Codex is signed out: sign it in again or set it up with Switcher."),
         (200, false, #"{"notice":"Codex may still hold a login. Codex was not reconnected. switcher setup codex","handback":{"handed_back":false}}"#, "Hand-back is off", "may still hold a login. Codex was not reconnected. switcher setup codex"),
         (409, false, #"{"error":"Different profile","handback":{"handed_back":true}}"#, "Switcher stays handed back", "Different profile"),
         (200, true, #"{"notice":"Codex may still hold a Switcher account's login.","handback":{"handed_back":false}}"#, "Hand-back is off", "may still hold"),

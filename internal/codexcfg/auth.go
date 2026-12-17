@@ -2,8 +2,11 @@ package codexcfg
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -208,17 +211,86 @@ func WriteLogin(configPath string, tokens AuthTokens, now time.Time) (string, er
 	}
 	f := os.NewFile(uintptr(fd), "auth.json")
 	_, err = f.Write(raw)
-	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
-		return "", files.failedLoginWrite(err)
+	if err = errors.Join(err, f.Sync()); err != nil {
+		// Pin the created inode until cleanup finishes, even if Codex
+		// has already replaced its directory entry.
+		defer f.Close()
+		return "", files.failedLoginWrite(err, f)
+	}
+	if err := f.Close(); err != nil {
+		// The descriptor can no longer prove which file to remove.
+		return "", errors.Join(ErrLoginWriteUncertain, err)
 	}
 	return digest(raw), nil
 }
 
-func (f *configFiles) failedLoginWrite(cause error) error {
-	if err := unix.Unlinkat(f.dir, "auth.json", 0); err != nil && !errors.Is(err, unix.ENOENT) {
+func (f *configFiles) failedLoginWrite(cause error, created *os.File) error {
+	original, err := created.Stat()
+	if err != nil {
+		return errors.Join(ErrLoginWriteUncertain, cause, err)
+	}
+	err = f.removeLogin(func(file *os.File) (bool, error) {
+		info, err := file.Stat()
+		return err == nil && os.SameFile(original, info), err
+	})
+	if err != nil {
 		return errors.Join(ErrLoginWriteUncertain, cause, err)
 	}
 	return cause
+}
+
+// ErrLoginKept names a file that could not safely be put back or removed.
+var ErrLoginKept = errors.New("Switcher kept a Codex login at")
+
+// Move the name first. A writer replacing auth.json while we check the
+// captured file must never have its new login unlinked or overwritten.
+func (f *configFiles) removeLogin(matches func(*os.File) (bool, error)) error {
+	var st unix.Stat_t
+	if err := unix.Fstatat(f.dir, "auth.json", &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != os.Getuid() {
+		return errors.New("expected a user-owned regular auth.json")
+	}
+	aside := "auth.json.switcher-kept-" + rand.Text()
+	if err := unix.Renameat(f.dir, "auth.json", f.dir, aside); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return err
+	}
+	fd, err := unix.Openat(f.dir, aside, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	var file *os.File
+	var match bool
+	if err == nil {
+		file = os.NewFile(uintptr(fd), aside)
+		defer file.Close()
+		if err = f.checkFile(fd, false); err == nil {
+			match, err = matches(file)
+		} else {
+			file = nil
+		}
+	}
+	// Link, never rename back: a newer login wins the original name.
+	if err != nil || !match {
+		if linkErr := unix.Linkat(f.dir, aside, f.dir, "auth.json", 0); linkErr != nil {
+			return f.keptLogin(aside, file, errors.Join(err, linkErr))
+		}
+	}
+	if unlinkErr := unix.Unlinkat(f.dir, aside, 0); unlinkErr != nil {
+		return f.keptLogin(aside, file, errors.Join(err, unlinkErr))
+	}
+	return err
+}
+
+func (f *configFiles) keptLogin(name string, file *os.File, cause error) error {
+	if file != nil {
+		cause = errors.Join(cause, file.Chmod(0600))
+	}
+	return fmt.Errorf("%w %q: %w", ErrLoginKept, filepath.Join(filepath.Dir(f.path), name), cause)
 }
 
 // RemoveLoginIfUnchanged only removes the login observed by the caller.
@@ -237,9 +309,11 @@ func RemoveLoginIfUnchanged(configPath, written string) error {
 	if err := files.requireFileStorage(); err != nil {
 		return err
 	}
-	raw, exists, err := files.authFile()
-	if err != nil || !exists || digest(raw) != written {
-		return err
-	}
-	return unix.Unlinkat(files.dir, "auth.json", 0)
+	return files.removeLogin(func(file *os.File) (bool, error) {
+		raw, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
+		if len(raw) > 1<<20 {
+			return false, errors.New("Codex auth.json is too large")
+		}
+		return digest(raw) == written, err
+	})
 }

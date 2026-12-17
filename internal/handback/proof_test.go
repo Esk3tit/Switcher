@@ -240,7 +240,7 @@ func TestLoginRecoveryEvidence(t *testing.T) {
 				t.Fatalf("off failed: %v", err)
 			}
 			took := c.want == loginOurs || c.want == loginRefreshed
-			if strings.Contains(stepText(st), "may still hold") != (c.want == loginUnknown) || strings.Contains(stepText(st), "codex login to give it one") != took {
+			if strings.Contains(stepText(st), "may still hold") != (c.want == loginUnknown) || strings.Contains(stepText(st), "Codex is signed out") != took {
 				t.Error("incorrect recovery notice")
 			}
 			got, err := os.ReadFile(auth)
@@ -419,9 +419,12 @@ func TestFailedLoginWriteAccounting(t *testing.T) {
 	}
 }
 
-type cannotRemoveLogin struct{ Codex }
+type cannotRemoveLogin struct {
+	Codex
+	err error
+}
 
-func (c cannotRemoveLogin) RemoveLoginIfUnchanged(string) error { return os.ErrPermission }
+func (c cannotRemoveLogin) RemoveLoginIfUnchanged(string) error { return c.err }
 
 func TestLoginDeletionFailure(t *testing.T) {
 	for _, proof := range []bool{true, false} {
@@ -432,7 +435,7 @@ func TestLoginDeletionFailure(t *testing.T) {
 		} else {
 			rec.CodexLoginDigest = ""
 		}
-		f.codex = cannotRemoveLogin{f.codex}
+		f.codex = cannotRemoveLogin{f.codex, os.ErrPermission}
 		m = setCheckpoint(t, f, rec)
 		st, err := m.SetUp(t.Context())
 		if (err != nil) != proof || st.HandedBack != proof || f.accounts.handedBack != proof || (len(f.accounts.adopted) > 0) != proof {
@@ -443,6 +446,23 @@ func TestLoginDeletionFailure(t *testing.T) {
 		}
 		if _, err := os.Stat(codexcfg.AuthPath(f.codexPath)); err != nil {
 			t.Error("login was lost")
+		}
+	}
+}
+
+func TestKeptLoginBlocksReversalEvenWithoutDigest(t *testing.T) {
+	for _, proof := range []bool{true, false} {
+		f, m, _ := handedBackWithCodexLogin(t)
+		rec := *m.current()
+		if !proof {
+			rec.CodexLoginDigest = ""
+		}
+		const name = "auth.json.switcher-kept-test"
+		f.codex = cannotRemoveLogin{f.codex, errors.Join(codexcfg.ErrLoginKept, errors.New(name))}
+		m = setCheckpoint(t, f, rec)
+		st, err := m.SetUp(t.Context())
+		if !errors.Is(err, codexcfg.ErrLoginKept) || !st.HandedBack || !f.accounts.handedBack || !strings.Contains(stepText(st), name) {
+			t.Errorf("kept login was not reported with proof=%v", proof)
 		}
 	}
 }

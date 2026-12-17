@@ -189,3 +189,29 @@ func TestLegacyHandbackStateAndCombinedNotice(t *testing.T) {
 		t.Error("missing combined notice")
 	}
 }
+
+type adoptingAccounts struct{ keptAccounts }
+
+func (adoptingAccounts) AdoptToken(string, store.Token) error { return nil }
+
+func TestHandbackSignedOutNotice(t *testing.T) {
+	config := filepath.Join(codexTempDir(t), "config.toml")
+	account := store.Account{ID: "codex-1", Provider: "codex", Token: store.Token{AccessToken: "a", RefreshToken: "r", AccountID: "acct"}}
+	api := &API{Handback: handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(config, 8787, nil), Accounts: adoptingAccounts{keptAccounts{account}}})}
+	if _, err := api.Handback.HandBack(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codexcfg.AuthPath(config), []byte(`{"tokens":{"access_token":"a2","refresh_token":"r2","account_id":"acct"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	api.registerHandbackRoutes(mux)
+	w := phoneRequest(mux, "POST", "/api/handback", "127.0.0.1:5000", map[string]bool{"enabled": false})
+	var result struct{ Notice string }
+	if _, err := os.Stat(codexcfg.AuthPath(config)); !os.IsNotExist(err) {
+		t.Fatal("login remains")
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || !strings.Contains(result.Notice, "Codex is signed out: sign it in again or set it up with Switcher.") {
+		t.Error("signed out without a notice")
+	}
+}

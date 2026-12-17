@@ -545,11 +545,11 @@ var codexFault = func(string) error { return nil }
 
 // execute takes a fresh snapshot under the lock. An offer is never a
 // precondition for a write, nor does the caller supply the planned bytes.
-func execute(path string, port int, op operation) error {
+func execute(path string, port int, op operation, createDir bool) error {
 	if err := op.checkPort(port); err != nil {
 		return err
 	}
-	f, err := openConfigFiles(path, op.connects(), true)
+	f, err := openConfigFiles(path, createDir, true)
 	if !op.connects() && errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

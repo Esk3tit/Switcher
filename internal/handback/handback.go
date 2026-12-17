@@ -481,6 +481,19 @@ func (t *transition) turnOff(tool string, recorded *bool, off, on func() error, 
 	return "", nil
 }
 
+// A missing profile is not evidence that its login is gone. Only an
+// explicit off can skip a missing recorded directory.
+func (t *transition) requireClaimedProfile() error {
+	if !t.rec.hasCodexClaim() {
+		return nil
+	}
+	if err := checkProfileDirectory(filepath.Dir(t.rec.CodexPath)); err != nil {
+		t.note("codex", "warning", loginWarning)
+		return fmt.Errorf("%w. %s", err, loginWarning)
+	}
+	return nil
+}
+
 // rollback puts back what a failed hand-back changed. Anything that cannot
 // be put back keeps Switcher handed back, on record.
 func (t *transition) rollback(tool string, cause error) (Status, error) {
@@ -491,6 +504,9 @@ func (t *transition) rollback(tool string, cause error) (Status, error) {
 		for _, on := range slices.Backward(t.undo) {
 			err = errors.Join(err, on())
 		}
+	}
+	if err == nil {
+		err = t.requireClaimedProfile()
 	}
 	if err == nil {
 		err = t.resume()

@@ -81,19 +81,22 @@ func Install(path string) error { return InstallAt(path, 8787) }
 
 // InstallAt configures the given listener, but never silently takes over a
 // selection the user changed after an earlier Switcher installation.
-func InstallAt(path string, port int) error { return execute(path, port, install) }
+func InstallAt(path string, port int) error { return execute(path, port, install, true) }
+
+// ReconnectAt reinstalls a recorded entry only in an existing profile.
+func ReconnectAt(path string, port int) error { return execute(path, port, install, false) }
 
 // Uninstall restores the recorded provider selection when ownership is
 // tracked. An untracked legacy block requires UninstallLegacy explicitly.
-func Uninstall(path string) error { return execute(path, 0, restore) }
+func Uninstall(path string) error { return execute(path, 0, restore, false) }
 
 // UninstallLegacy removes a recognized older Switcher block. Its former
 // provider selection cannot be recovered from a legacy configuration.
-func UninstallLegacy(path string) error { return execute(path, 0, removeLegacy) }
+func UninstallLegacy(path string) error { return execute(path, 0, removeLegacy, false) }
 
 // ReselectAt explicitly makes Switcher active after a user chose another
 // provider. Ordinary InstallAt never takes over that selection silently.
-func ReselectAt(path string, port int) error { return execute(path, port, reselect) }
+func ReselectAt(path string, port int) error { return execute(path, port, reselect, true) }
 
 func templateForPort(template string, port int) string {
 	return strings.Replace(template, ":8787/codex/v1", ":"+strconv.Itoa(port)+"/codex/v1", 1)

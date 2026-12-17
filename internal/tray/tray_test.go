@@ -747,3 +747,15 @@ func TestTrayWarnsBeforeClearingUnverifiedHandBack(t *testing.T) {
 		t.Error("lost combined notice")
 	}
 }
+
+func TestTrayShowsCodexSignOut(t *testing.T) {
+	f, ui, c, _ := newFixture(t)
+	f.set("handed_back", true)
+	c.Refresh(t.Context())
+	const notice = "Codex is signed out: sign it in again or set it up with Switcher."
+	f.set("handbackReply", map[string]string{"notice": notice})
+	c.Click(t.Context(), "hand-back:off")
+	if !strings.Contains(titles(ui.last()), notice) {
+		t.Error("lost sign-out notice")
+	}
+}

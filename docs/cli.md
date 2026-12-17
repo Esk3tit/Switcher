@@ -141,7 +141,10 @@ It does not edit the file or test the native CLI.
   `switcher status --json` reports the local flags `handback_damaged`
   and `handback_unverified`, even when paired with a host.
 - Read the complete `notice` on success. It combines login warnings,
-  the reconnect result and any setup offer. A `warning` means a step
+  the reconnect result and any setup offer. If it says Codex is signed
+  out, sign in again or use `switcher setup codex`. If a concurrent
+  login prevented cleanup, the error names the private copy Switcher
+  kept. Preserve both files until you identify them. A `warning` means a step
   failed after hand-back turned off. An error with `handback.handed_back`
   true means accounts remain stopped.
 - A recorded path must match exactly. A missing directory at that same

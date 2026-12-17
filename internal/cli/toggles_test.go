@@ -236,3 +236,18 @@ func TestUnverifiedHandbackAndCombinedNotice(t *testing.T) {
 		}
 	}
 }
+
+func TestHandbackSignedOutNotice(t *testing.T) {
+	const notice = "Codex is signed out: sign it in again or set it up with Switcher."
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"handback": map[string]any{"handed_back": false, "steps": []map[string]string{{"tool": "codex-login", "outcome": "warning", "message": notice}}}, "notice": notice})
+	}))
+	defer srv.Close()
+	if code, out, _ := run(t, srv.URL, "", "hand-back", "off"); code != 0 || strings.Count(out, notice) != 1 {
+		t.Error("expected one sign-out notice")
+	}
+	var result struct{ Notice string }
+	if code, out, _ := run(t, srv.URL, "", "hand-back", "off", "--json"); code != 0 || json.Unmarshal([]byte(out), &result) != nil || result.Notice != notice {
+		t.Error("lost JSON sign-out notice")
+	}
+}

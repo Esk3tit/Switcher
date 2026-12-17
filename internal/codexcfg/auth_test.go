@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -165,6 +166,11 @@ func TestLoginCleanupUsesOriginalDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer files.close()
+	created, err := os.OpenFile(filepath.Join(dir, "auth.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer created.Close()
 	if err := os.Rename(dir, dir+"-old"); err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +182,13 @@ func TestLoginCleanupUsesOriginalDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	cause := errors.New("failed write")
-	if err := files.failedLoginWrite(cause); err != cause {
+	if err := files.failedLoginWrite(cause, created); err != cause {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir+"-old", "auth.json")); !os.IsNotExist(err) {
+		t.Error("left incomplete login in original directory")
+	}
+	if err := files.failedLoginWrite(cause, created); err != cause {
 		t.Error("missing file should count as cleaned up")
 	}
 	if _, err := os.Stat(path); err != nil {
@@ -185,7 +197,66 @@ func TestLoginCleanupUsesOriginalDirectory(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir+"-old", "auth.json"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := files.failedLoginWrite(cause); !errors.Is(err, ErrLoginWriteUncertain) || !errors.Is(err, cause) {
+	if err := files.failedLoginWrite(cause, created); !errors.Is(err, ErrLoginWriteUncertain) || !errors.Is(err, cause) {
 		t.Error("lost cleanup failure")
+	}
+}
+
+func TestFailedWritePreservesReplacement(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	auth := AuthPath(path)
+	files, err := openConfigFiles(path, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer files.close()
+	if err := os.WriteFile(auth, []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	created, err := os.Open(auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer created.Close()
+	const independent = `{"OPENAI_API_KEY":"own"}`
+	if err := os.WriteFile(auth+".new", []byte(independent), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(auth+".new", auth); err != nil {
+		t.Fatal(err)
+	}
+	cause := errors.New("sync failed")
+	err = files.failedLoginWrite(cause, created)
+	if got, e := os.ReadFile(auth); e != nil || string(got) != independent || err != cause {
+		t.Fatalf("lost replacement during cleanup: %v, %v", err, e)
+	}
+}
+
+func TestLoginPutBackCollisionKeepsBothFiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	files, err := openConfigFiles(path, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer files.close()
+	auth := AuthPath(path)
+	if err := os.WriteFile(auth, []byte("earlier"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	err = files.removeLogin(func(*os.File) (bool, error) {
+		return false, os.WriteFile(auth, []byte("later"), 0600)
+	})
+	paths, _ := filepath.Glob(auth + ".switcher-kept-*")
+	if len(paths) != 1 || !errors.Is(err, ErrLoginKept) || !strings.Contains(err.Error(), paths[0]) {
+		t.Fatalf("missing recovery path: %v", err)
+	}
+	for name, want := range map[string]string{auth: "later", paths[0]: "earlier"} {
+		got, err := os.ReadFile(name)
+		if err != nil || string(got) != want {
+			t.Error("lost login", name)
+		}
+		if info, err := os.Stat(name); err != nil || info.Mode().Perm() != 0600 {
+			t.Error("login is not private", name)
+		}
 	}
 }

@@ -702,19 +702,28 @@ to `keyring` or `auto`.
   into the same path passes this check.
 - A missing directory at the same path allows reversal without creating
   it. If the record lists an entry or login, Switcher skips Codex and
-  warns. Reconnecting a recorded entry replaces any provider chosen in
-  Codex during hand-back.
+  warns. If a claimed directory disappears during a failed hand-back,
+  rollback keeps the record and leaves accounts stopped. Restore the
+  original folder before retrying. Reconnection never creates a missing
+  profile. It replaces any provider chosen in Codex during hand-back.
 - For a verified file login, Switcher takes back the login and adopts
   refreshed credentials. Signing in again with the same account counts
   as a refresh. With a recorded entry, Codex reconnects through Switcher.
-  Without one, Codex is left signed out. Use `codex login` to sign in
-  after Switcher confirms the previous login was removed.
+  Without one, the result says Codex is signed out. Sign in again with
+  `codex login` or connect Codex with `switcher setup codex` after
+  Switcher confirms it removed the previous login.
 - A different account's login stays in place. When a write was interrupted
   before the digest was saved, Switcher never adopts credentials. With
   the recorded path it removes a file only for an existing account with
   the exact stored refresh token and no API key. An absent file needs no
   cleanup. If a verified takeover fails during adoption or removal,
   Switcher stays handed back so the operation can be retried.
+- During cleanup Switcher moves `auth.json` aside in the same directory
+  and verifies that file before deleting it. It restores a replacement
+  without overwriting a newer login. If both exist, Switcher stays
+  handed back and names the private `auth.json.switcher-kept-…` copy.
+  Keep both files private and check which login belongs to Codex before
+  retrying.
 - Login files that cannot be verified, including unreadable files, a
   deleted Switcher account and storage changed to `keyring` or `auto`,
   are left alone with a warning. The login and configuration are read

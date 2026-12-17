@@ -14,6 +14,9 @@ var errLoginUnverified = errors.New("the recorded Codex login could not be verif
 // Retry and rollback must account for the login before resuming accounts.
 // Only explicit off can accept an unverifiable login with a warning.
 func (t *transition) reclaim() error {
+	if err := t.requireClaimedProfile(); err != nil {
+		return err
+	}
 	if t.rec.CodexLogin == "" {
 		return nil
 	}
@@ -21,7 +24,9 @@ func (t *transition) reclaim() error {
 		return errLoginUnverified
 	}
 	verdict, err := t.takeBackCodexLogin()
-	if err != nil {
+	// Adoption may have taken time. Keep the claim if the profile moved
+	// before we could confirm removal.
+	if err = errors.Join(err, t.requireClaimedProfile()); err != nil {
 		return err
 	}
 	if verdict == loginUnknown {
@@ -63,10 +68,10 @@ func (t *transition) reverseLogin() error {
 			message += ", with the tokens Codex refreshed meanwhile"
 		}
 		message += "."
-		if t.rec.CodexConfig == "" {
-			message += " Codex has no login again, as before the hand-back; run codex login to give it one."
-		}
 		t.note("codex-login", "done", message+" Restart Codex if it is running, so it lets go of that login.")
+		if t.rec.CodexConfig == "" {
+			t.note("codex-login", "warning", "Codex is signed out: sign it in again or set it up with Switcher.")
+		}
 	}
 	return nil
 }
@@ -144,7 +149,7 @@ func (t *transition) takeBackCodexLogin() (loginVerdict, error) {
 		}
 	}
 	err := t.removeCodexLogin(login.Digest())
-	if err != nil && t.rec.CodexLoginDigest == "" {
+	if err != nil && t.rec.CodexLoginDigest == "" && !errors.Is(err, codexcfg.ErrLoginKept) {
 		return loginUnknown, nil // never proven, so off may still finish with a warning
 	}
 	return verdict, err
