@@ -46,59 +46,67 @@ func Dir() string {
 }
 
 // ResolveCodexConfigPath follows Codex's home rules: an explicit home must
-// exist, and link/.. is the link target's parent, so it is not cleaned first.
+// exist, and the default one may not yet.
 func ResolveCodexConfigPath(getenv func(string) string) (string, error) {
-	root := getenv("CODEX_HOME")
-	var suffix string
-	if root != "" {
-		if !filepath.IsAbs(root) {
-			cwd, err := os.Getwd()
-			if err != nil {
-				return "", err
-			}
-			cwd, err = filepath.EvalSymlinks(cwd)
-			if err != nil {
-				return "", err
-			}
-			root = cwd + string(os.PathSeparator) + root
-		}
-	} else {
-		home := getenv("HOME")
-		if home == "" {
-			var err error
-			home, err = os.UserHomeDir()
-			if err != nil {
-				return "", err
-			}
-		}
-		root = filepath.Join(home, ".codex")
-		if !filepath.IsAbs(root) {
-			return "", fmt.Errorf("Codex home %q is not absolute", root)
-		}
-		// The default may not exist yet. Lstat distinguishes a missing
-		// suffix from a dangling link that EvalSymlinks must reject.
-		for {
-			_, err := os.Lstat(root)
-			if err == nil {
-				break
-			}
-			if !errors.Is(err, os.ErrNotExist) || root == filepath.Dir(root) {
-				return "", err
-			}
-			suffix = filepath.Join(filepath.Base(root), suffix)
-			root = filepath.Dir(root)
+	if home := getenv("CODEX_HOME"); home != "" {
+		return CodexConfigIn(home)
+	}
+	home := getenv("HOME")
+	if home == "" {
+		var err error
+		if home, err = os.UserHomeDir(); err != nil {
+			return "", err
 		}
 	}
-	resolved, err := filepath.EvalSymlinks(root)
+	root, suffix := filepath.Join(home, ".codex"), ""
+	if !filepath.IsAbs(root) {
+		return "", fmt.Errorf("Codex home %q is not absolute", root)
+	}
+	// Lstat distinguishes a missing suffix from a dangling link that
+	// EvalSymlinks must reject.
+	for {
+		_, err := os.Lstat(root)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) || root == filepath.Dir(root) {
+			return "", err
+		}
+		suffix = filepath.Join(filepath.Base(root), suffix)
+		root = filepath.Dir(root)
+	}
+	existing, err := CodexConfigIn(root)
 	if err != nil {
-		return "", fmt.Errorf("cannot resolve Codex home %q: %w", root, err)
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(existing), suffix, "config.toml"), nil
+}
+
+// CodexConfigIn is config.toml in an existing Codex home.
+func CodexConfigIn(home string) (string, error) {
+	if !filepath.IsAbs(home) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		cwd, err = filepath.EvalSymlinks(cwd)
+		if err != nil {
+			return "", err
+		}
+		// Not Join: link/.. is the link target's parent, so cleaning it
+		// first names another directory.
+		home = cwd + string(os.PathSeparator) + home
+	}
+	resolved, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve Codex home %q: %w", home, err)
 	}
 	info, err := os.Stat(resolved)
 	if err != nil {
 		return "", err
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("Codex home %q is not a directory", root)
+		return "", fmt.Errorf("Codex home %q is not a directory", home)
 	}
-	return filepath.Join(resolved, suffix, "config.toml"), nil
+	return filepath.Join(resolved, "config.toml"), nil
 }

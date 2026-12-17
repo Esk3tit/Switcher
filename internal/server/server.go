@@ -211,13 +211,7 @@ func (a *API) Register(mux *http.ServeMux) {
 }
 
 func (a *API) codexProfileError() error {
-	if a.CodexConfigError != nil {
-		return a.CodexConfigError
-	}
-	if a.CodexConfigPath == "" {
-		return errors.New("Codex profile unavailable")
-	}
-	return nil
+	return codexcfg.ProfileError(a.CodexConfigPath, a.CodexConfigError)
 }
 
 func (a *API) cliSetupPort() int {

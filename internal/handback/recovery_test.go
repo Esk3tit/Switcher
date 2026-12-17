@@ -17,9 +17,7 @@ func TestDamagedRecord(t *testing.T) {
 		t.Run(raw, func(t *testing.T) {
 			f := newFixture(t)
 			file := filepath.Join(f.dir, "handback.json")
-			if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
-				t.Fatal(err)
-			}
+			f.leaveRecord(t, raw)
 			if raw == "unreadable" {
 				if os.Getuid() == 0 {
 					t.Skip("root")
@@ -69,7 +67,7 @@ func TestRecordedProfile(t *testing.T) {
 				t.Fatal(err)
 			}
 			if which == "old" {
-				os.WriteFile(filepath.Join(f.dir, "handback.json"), []byte(`{"phase":"handed_back","codex_config":"tracked"}`), 0600)
+				f.leaveRecord(t, `{"phase":"handed_back","codex_config":"tracked"}`)
 			}
 			original := f.codexPath
 			if strings.HasPrefix(which, "gone") {
@@ -114,8 +112,7 @@ func TestDeleteFailureNeverReconnects(t *testing.T) {
 			if err := os.Chmod(f.dir, 0500); err != nil {
 				t.Fatal(err)
 			}
-			deferCleanup := f.dir
-			t.Cleanup(func() { os.Chmod(deferCleanup, 0700) })
+			t.Cleanup(func() { os.Chmod(f.dir, 0700) })
 		}
 		if rollback {
 			f.desktop.onRestore = makeReadOnly
@@ -167,11 +164,8 @@ func rotateLoginDuringRestore(t *testing.T) (*fixture, *Manager, store.Account) 
 // halfway, and returns what it wrote.
 func markIncomplete(t *testing.T, f *fixture) string {
 	t.Helper()
-	file := filepath.Join(f.dir, "handback.json")
-	raw := strings.Replace(readText(t, file), `"handed_back"`, `"handing_back"`, 1)
-	if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
-		t.Fatal(err)
-	}
+	raw := strings.Replace(readText(t, filepath.Join(f.dir, "handback.json")), `"handed_back"`, `"handing_back"`, 1)
+	f.leaveRecord(t, raw)
 	return raw
 }
 

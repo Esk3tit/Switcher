@@ -37,7 +37,17 @@ var (
 	// from a multiline string's. A *TripleQuotesError says on which line; it
 	// also counts as ErrConfigConflict.
 	ErrTripleQuotes = errors.New("Codex's config.toml has three quote marks in a row")
+	// ErrNoProfile: there is no config.toml path, and no reason was given.
+	ErrNoProfile = errors.New("Codex profile unavailable")
 )
+
+// ProfileError says why a resolved config.toml path cannot be used, if so.
+func ProfileError(path string, err error) error {
+	if err == nil && path == "" {
+		return ErrNoProfile
+	}
+	return err
+}
 
 // Switcher's proxy owns Codex's authentication: it drops whatever
 // credential Codex sends and signs each request with the selected account,

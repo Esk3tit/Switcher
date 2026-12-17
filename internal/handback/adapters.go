@@ -14,10 +14,7 @@ import (
 // CodexFiles is Switcher's Codex setup in the user's config.toml, pointed
 // at the Switcher listening on port.
 func CodexFiles(configPath string, port int, pathErr error) Codex {
-	if configPath == "" && pathErr == nil {
-		pathErr = errNoProfile
-	}
-	return codexFiles{configPath, port, pathErr}
+	return codexFiles{configPath, port, codexcfg.ProfileError(configPath, pathErr)}
 }
 
 type codexFiles struct {

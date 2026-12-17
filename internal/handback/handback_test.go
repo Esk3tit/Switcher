@@ -165,6 +165,20 @@ func newFixture(t *testing.T) *fixture {
 		sharing: &flag{on: true}, host: &flag{on: true}, claude: &fakeClaude{loggedIn: true, available: true}, accounts: &fakeAccounts{}}
 }
 
+// selectForCodex selects account in Switcher and leaves Codex without a login.
+func (f *fixture) selectForCodex(account store.Account) {
+	os.Remove(codexcfg.AuthPath(f.codexPath))
+	f.accounts.selected, f.accounts.accounts = &account, map[string]store.Account{account.ID: account}
+}
+
+// leaveRecord is handback.json as an earlier Switcher left it.
+func (f *fixture) leaveRecord(t *testing.T, raw string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(f.dir, "handback.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func readText(t *testing.T, path string) string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
@@ -267,10 +281,9 @@ func (c *watchedCodex) WriteLogin(t codexcfg.AuthTokens) (string, error) {
 func handedBackWithCodexLogin(t *testing.T) (*fixture, *Manager, store.Account) {
 	t.Helper()
 	f := newFixture(t)
-	os.Remove(codexcfg.AuthPath(f.codexPath))
 	account := store.Account{ID: "codex-1", Provider: "codex", Email: "work@example.com",
 		Token: store.Token{IDToken: idToken("work@example.com"), AccessToken: "switcher-a", RefreshToken: "switcher-r", AccountID: "acct"}}
-	f.accounts.selected, f.accounts.accounts = &account, map[string]store.Account{account.ID: account}
+	f.selectForCodex(account)
 	m := New(f.dir, f.deps())
 	if _, err := m.HandBack(context.Background()); err != nil {
 		t.Fatal(err)
@@ -300,7 +313,7 @@ func TestEachChangeIsRecordedBeforeItIsMade(t *testing.T) {
 // it was made.
 func TestSetUpRedoesAChangeThatWasNeverMade(t *testing.T) {
 	f := newFixture(t)
-	os.WriteFile(filepath.Join(f.dir, "handback.json"), []byte(`{"phase":"handing_back","since":"2026-11-01T12:00:00Z","codex_config":"tracked","desktop":true}`), 0o600)
+	f.leaveRecord(t, `{"phase":"handing_back","since":"2026-11-01T12:00:00Z","codex_config":"tracked","desktop":true}`)
 	m := New(f.dir, f.deps())
 	if _, err := m.SetUp(context.Background()); err != nil {
 		t.Fatal(err)
@@ -313,7 +326,7 @@ func TestSetUpRedoesAChangeThatWasNeverMade(t *testing.T) {
 func TestSetUpFinishesAHalfDoneDesktopRestoreFirst(t *testing.T) {
 	f := newFixture(t)
 	f.desktop.configured, f.desktop.pending = false, true
-	os.WriteFile(filepath.Join(f.dir, "handback.json"), []byte(`{"phase":"handing_back","since":"2026-11-01T12:00:00Z","desktop":true}`), 0o600)
+	f.leaveRecord(t, `{"phase":"handing_back","since":"2026-11-01T12:00:00Z","desktop":true}`)
 	m := New(f.dir, f.deps())
 	if _, err := m.SetUp(context.Background()); err != nil {
 		t.Fatal(err)
@@ -328,7 +341,7 @@ func TestSetUpFinishesAHalfDoneDesktopRestoreFirst(t *testing.T) {
 func TestFinishingKeepsWhatCouldNotBeSetUpOnRecord(t *testing.T) {
 	f := newFixture(t)
 	f.sharing.on, f.sharing.err = false, errors.New("port in use")
-	os.WriteFile(filepath.Join(f.dir, "handback.json"), []byte(`{"phase":"handing_back","since":"2026-11-01T12:00:00Z","sharing":true}`), 0o600)
+	f.leaveRecord(t, `{"phase":"handing_back","since":"2026-11-01T12:00:00Z","sharing":true}`)
 	m := New(f.dir, f.deps())
 	status, err := m.HandBack(context.Background())
 	if err != nil {
@@ -353,7 +366,7 @@ func TestAFailedFinishKeepsWhatWasCarried(t *testing.T) {
 	f := newFixture(t)
 	f.sharing.on, f.sharing.err = false, errors.New("port in use")
 	f.desktop.restoreErr = errors.New("Desktop settings changed")
-	os.WriteFile(filepath.Join(f.dir, "handback.json"), []byte(`{"phase":"handing_back","since":"2026-11-01T12:00:00Z","sharing":true}`), 0o600)
+	f.leaveRecord(t, `{"phase":"handing_back","since":"2026-11-01T12:00:00Z","sharing":true}`)
 	m := New(f.dir, f.deps())
 	if status, err := m.HandBack(context.Background()); err == nil || !status.HandedBack || !f.accounts.handedBack {
 		t.Fatalf("failed finish: %+v %v", status, err)
@@ -427,9 +440,7 @@ func TestALoginCodexRewritesDuringTheTakeBackIsNotLost(t *testing.T) {
 
 func TestALoginWithoutAnAccountIDIsTakenBackByItsToken(t *testing.T) {
 	f := newFixture(t)
-	os.Remove(codexcfg.AuthPath(f.codexPath))
-	account := store.Account{ID: "codex-1", Provider: "codex", Token: store.Token{AccessToken: "a", RefreshToken: "switcher-r"}}
-	f.accounts.selected, f.accounts.accounts = &account, map[string]store.Account{account.ID: account}
+	f.selectForCodex(store.Account{ID: "codex-1", Provider: "codex", Token: store.Token{AccessToken: "a", RefreshToken: "switcher-r"}})
 	m := New(f.dir, f.deps())
 	if _, err := m.HandBack(context.Background()); err != nil {
 		t.Fatal(err)
@@ -466,10 +477,8 @@ func TestAHalfDoneDesktopRestoreIsFinished(t *testing.T) {
 // login the selected account, although Switcher stayed off its accounts.
 func TestFinishingAStoppedHandBackGivesCodexItsLogin(t *testing.T) {
 	f := newFixture(t)
-	os.Remove(codexcfg.AuthPath(f.codexPath))
-	account := store.Account{ID: "codex-1", Provider: "codex", Token: store.Token{AccessToken: "a", RefreshToken: "r", AccountID: "acct"}}
-	f.accounts.selected, f.accounts.accounts = &account, map[string]store.Account{account.ID: account}
-	os.WriteFile(filepath.Join(f.dir, "handback.json"), []byte(`{"phase":"handing_back","since":"2026-11-01T12:00:00Z"}`), 0o600)
+	f.selectForCodex(store.Account{ID: "codex-1", Provider: "codex", Token: store.Token{AccessToken: "a", RefreshToken: "r", AccountID: "acct"}})
+	f.leaveRecord(t, `{"phase":"handing_back","since":"2026-11-01T12:00:00Z"}`)
 	m := New(f.dir, f.deps())
 	status, err := m.HandBack(context.Background())
 	if err != nil {
@@ -530,11 +539,8 @@ func TestAFailedTakeBackStaysHandedBack(t *testing.T) {
 
 func TestCodexWithoutALoginGetsTheSelectedAccount(t *testing.T) {
 	f := newFixture(t)
-	os.Remove(codexcfg.AuthPath(f.codexPath))
-	account := store.Account{ID: "codex-1", Provider: "codex", Email: "work@example.com",
-		Token: store.Token{IDToken: "id", AccessToken: "switcher-a", RefreshToken: "switcher-r", AccountID: "acct"}}
-	f.accounts.selected = &account
-	f.accounts.accounts = map[string]store.Account{account.ID: account}
+	f.selectForCodex(store.Account{ID: "codex-1", Provider: "codex", Email: "work@example.com",
+		Token: store.Token{IDToken: "id", AccessToken: "switcher-a", RefreshToken: "switcher-r", AccountID: "acct"}})
 	m := New(f.dir, f.deps())
 	if _, err := m.HandBack(context.Background()); err != nil {
 		t.Fatal(err)
@@ -590,9 +596,7 @@ func TestACodexThatNeverRanGetsNoLogin(t *testing.T) {
 // restored, restarts off its accounts and knows what the first part undid.
 func TestAHandBackStoppedHalfwayRestartsOffTheAccounts(t *testing.T) {
 	f := newFixture(t)
-	os.Remove(codexcfg.AuthPath(f.codexPath))
-	account := store.Account{ID: "codex-1", Provider: "codex", Token: store.Token{AccessToken: "a", RefreshToken: "r", AccountID: "acct"}}
-	f.accounts.selected, f.accounts.accounts = &account, map[string]store.Account{account.ID: account}
+	f.selectForCodex(store.Account{ID: "codex-1", Provider: "codex", Token: store.Token{AccessToken: "a", RefreshToken: "r", AccountID: "acct"}})
 	var halfway record
 	var restartedFirst, restarted Status
 	var stillUsingAccounts bool
@@ -624,10 +628,8 @@ func TestAHandBackStoppedHalfwayRestartsOffTheAccounts(t *testing.T) {
 
 func TestAnotherCodexLoginIsNotTakenOver(t *testing.T) {
 	f := newFixture(t)
-	os.Remove(codexcfg.AuthPath(f.codexPath))
-	account := store.Account{ID: "codex-1", Provider: "codex", Email: "w@example.com",
-		Token: store.Token{AccessToken: "a", RefreshToken: "r", AccountID: "acct"}}
-	f.accounts.selected, f.accounts.accounts = &account, map[string]store.Account{account.ID: account}
+	f.selectForCodex(store.Account{ID: "codex-1", Provider: "codex", Email: "w@example.com",
+		Token: store.Token{AccessToken: "a", RefreshToken: "r", AccountID: "acct"}})
 	m := New(f.dir, f.deps())
 	if _, err := m.HandBack(context.Background()); err != nil {
 		t.Fatal(err)
@@ -647,10 +649,7 @@ func TestAnotherCodexLoginIsNotTakenOver(t *testing.T) {
 
 func TestAFailedStepPutsEverythingBack(t *testing.T) {
 	f := newFixture(t)
-	os.Remove(codexcfg.AuthPath(f.codexPath))
-	account := store.Account{ID: "codex-1", Provider: "codex", Token: store.Token{AccessToken: "a", RefreshToken: "r", AccountID: "acct"}}
-	f.accounts.selected = &account
-	f.accounts.accounts = map[string]store.Account{account.ID: account}
+	f.selectForCodex(store.Account{ID: "codex-1", Provider: "codex", Token: store.Token{AccessToken: "a", RefreshToken: "r", AccountID: "acct"}})
 	f.host.err = errors.New("disk full")
 	m := New(f.dir, f.deps())
 	status, err := m.HandBack(context.Background())
@@ -752,7 +751,7 @@ func TestACodexThatHadSwitchedAwayIsNotPointedBack(t *testing.T) {
 
 func TestAnInterruptedHandBackStaysOffTheAccounts(t *testing.T) {
 	f := newFixture(t)
-	os.WriteFile(filepath.Join(f.dir, "handback.json"), []byte(`{"phase":"handing_back","since":"2026-11-01T12:00:00Z","sharing":true}`), 0o600)
+	f.leaveRecord(t, `{"phase":"handing_back","since":"2026-11-01T12:00:00Z","sharing":true}`)
 	m := New(f.dir, f.deps())
 	status := m.Status()
 	if !status.HandedBack || !status.Incomplete || !f.accounts.handedBack {
