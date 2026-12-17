@@ -118,17 +118,13 @@ func judgeLogin(rec *record, login codexcfg.Login, account *store.Account) login
 
 // takeBackCodexLogin carries out the verdict. Once a proven reclaim starts,
 // an adoption or removal failure must keep the record for retry.
-func (t *transition) takeBackCodexLogin() (loginVerdict, error) {
+func (t *transition) takeBackCodexLogin() (verdict loginVerdict, err error) {
 	if t.rec.CodexPath == "" {
 		return loginUnknown, nil // the managed profile may not be the one it names
 	}
-	verdict, err := t.takeBackFileLogin()
 	// A missing directory looks like an absent login. Recheck it after
 	// adoption and read-back before any caller accepts the removal.
-	return verdict, errors.Join(err, t.requireClaimedProfile())
-}
-
-func (t *transition) takeBackFileLogin() (loginVerdict, error) {
+	defer func() { err = errors.Join(err, t.requireClaimedProfile()) }()
 	login, ok := t.readFileLogin()
 	if !ok {
 		return loginUnknown, nil
@@ -139,7 +135,7 @@ func (t *transition) takeBackFileLogin() (loginVerdict, error) {
 			account = &a
 		}
 	}
-	verdict := judgeLogin(&t.rec, login, account)
+	verdict = judgeLogin(&t.rec, login, account)
 	switch verdict {
 	case loginAbsent, loginUnknown:
 		return verdict, nil
@@ -152,7 +148,7 @@ func (t *transition) takeBackFileLogin() (loginVerdict, error) {
 			return verdict, err
 		}
 	}
-	err := t.removeCodexLogin(login.Digest())
+	err = t.removeCodexLogin(login.Digest())
 	if err != nil && t.rec.CodexLoginDigest == "" && !errors.Is(err, codexcfg.ErrLoginKept) {
 		return loginUnknown, nil // never proven, so off may still finish with a warning
 	}

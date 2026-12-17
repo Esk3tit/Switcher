@@ -522,8 +522,8 @@ func (t *transition) rollback(tool string, cause error) (Status, error) {
 	if failure, ok := cause.(*codexError); ok && t.rec.CodexConfig != "" {
 		// A failed uninstall can already have changed the provider. Report
 		// the selection after rollback in both the error and the failed step.
-		failure.status = t.deps.Codex.Check().Outcome
-		t.steps[failed].Message = failure.Error()
+		cause = &codexError{failure.err, t.deps.Codex.Check().Outcome}
+		t.steps[failed].Message = cause.Error()
 	}
 	if err != nil {
 		return t.finish(), fmt.Errorf("%s: %w. Hand-back is off. %v", tool, cause, err)
