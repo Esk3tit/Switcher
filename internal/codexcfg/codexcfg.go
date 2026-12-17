@@ -25,10 +25,25 @@ var (
 	ErrSelectionChanged = errors.New("Codex provider selection changed")
 )
 
+// Switcher's proxy owns Codex's authentication: it drops whatever
+// credential Codex sends and signs each request with the selected account,
+// on a host, on a computer using a host and on one working on its own
+// accounts alike. So the entry tells Codex that this provider needs no
+// OpenAI login (requires_openai_auth = false). Codex then never sends its
+// own login to Switcher, never asks to sign in, and reports itself ready to
+// tools such as T3 Code on a computer that has no Codex login at all.
 const (
 	providerID  = "switcher"
 	blockHeader = "[model_providers." + providerID + "]"
 	block       = blockHeader + `
+name = "Switcher"
+base_url = "http://127.0.0.1:8787/codex/v1"
+wire_api = "responses"
+requires_openai_auth = false
+`
+	// olderBlock is the entry Switcher wrote before: Codex then asked for a
+	// login of its own. Setup still recognizes it, and replaces it.
+	olderBlock = blockHeader + `
 name = "Switcher"
 base_url = "http://127.0.0.1:8787/codex/v1"
 wire_api = "responses"
@@ -56,8 +71,10 @@ func UninstallLegacy(path string) error { return uninstallAt(path, true) }
 // provider. Ordinary InstallAt never takes over that selection silently.
 func ReselectAt(path string, port int) error { return installAt(path, port, true) }
 
-func blockForPort(port int) string {
-	return strings.Replace(block, ":8787/codex/v1", ":"+strconv.Itoa(port)+"/codex/v1", 1)
+func blockForPort(port int) string { return templateForPort(block, port) }
+
+func templateForPort(template string, port int) string {
+	return strings.Replace(template, ":8787/codex/v1", ":"+strconv.Itoa(port)+"/codex/v1", 1)
 }
 
 // Status inspects a user file, not a native Codex login or live request.
@@ -68,6 +85,11 @@ type Status struct {
 	InstallAction    string `json:"install_action,omitempty"`
 	RestoreAction    string `json:"restore_action,omitempty"`
 	PendingOperation string `json:"pending_operation,omitempty"`
+	// Outdated reports an entry an older Switcher wrote, which makes Codex
+	// ask for its own login (requires_openai_auth = true). Setting Codex up
+	// again replaces it; Codex and tools that run it, such as T3 Code, then
+	// need a restart.
+	Outdated bool `json:"outdated,omitempty"`
 }
 
 // Check is read-only. Interrupted transitions are reported as pending until

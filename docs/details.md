@@ -501,6 +501,42 @@ A new provider lives in one package.
 Switcher; `switcher setup codex --undo` (or `switcher uninstall`) restores the
 previous provider.
 
+The entry it writes:
+
+```toml
+model_provider = "switcher"
+
+[model_providers.switcher]
+name = "Switcher"
+base_url = "http://127.0.0.1:8787/codex/v1"
+wire_api = "responses"
+requires_openai_auth = false
+```
+
+`requires_openai_auth = false` says that Switcher owns Codex's
+authentication. Switcher's proxy drops any credential Codex sends and signs
+each request with the selected account: on a host, on a computer using a
+host, and on a computer working on its own accounts while its host is away.
+So Codex never sends its own login to Switcher, never asks to sign in, and
+needs no `codex login`; tools that ask Codex whether it is signed in, such as
+T3 Code (`account/read` answers `requiresOpenaiAuth: false`), treat it as
+ready. A Codex login kept beside Switcher stays Codex's own, for when Codex
+is handed back. Codex's built-in image tool, which Codex offers only to a
+provider that requires an OpenAI login, is off while Codex goes through
+Switcher.
+
+Switcher before fork 1.1.0 wrote `requires_openai_auth = true`, so a
+computer without a Codex login of its own showed Codex as not signed in.
+Settings and `switcher setup --json` report such an entry as `outdated`;
+`switcher setup codex` (Update Codex config) replaces it in place, keeping
+the recorded previous provider and the rest of the file, then Codex and
+T3 Code need a restart. An older entry Switcher has no record of needs
+`switcher setup codex --remove-legacy` first, then `switcher setup codex`.
+An entry someone edited is left alone and reported as a conflict. Going back
+to an older Switcher afterwards: hand Codex back or run
+`switcher setup codex --undo` first, since an older Switcher does not accept
+the new entry's record.
+
 `switcher uninstall` restores the previous Codex provider selection when
 Switcher recorded it during setup. Older, untracked configurations have no
 recoverable previous selection; use `switcher uninstall --legacy-remove` to

@@ -356,6 +356,20 @@ assert.match(cliContext.cliSetupRowHTML({ ...codexEvidence,
 assert.match(cliContext.cliSetupRowHTML({ ...codexEvidence,
   configuration: { condition: 'ready', ownership: 'legacy_candidate', restore_action: 'remove_legacy' } }),
   /data-cli-action="remove-legacy">Remove legacy entry/);
+const outdatedTracked = cliContext.cliSetupRowHTML({ ...codexEvidence,
+  configuration: { condition: 'misconfigured', ownership: 'tracked', install_action: 'update',
+    restore_action: 'restore', outdated: true } });
+assert.match(outdatedTracked, /Switcher entry needs an update/);
+assert.match(outdatedTracked, /asks for its own login: update it, then restart Codex and T3 Code\./);
+assert.match(outdatedTracked, /data-cli-action="update">Update Codex config/);
+const outdatedLegacy = cliContext.cliSetupRowHTML({ ...codexEvidence,
+  configuration: { condition: 'misconfigured', ownership: 'legacy_candidate', restore_action: 'remove_legacy', outdated: true } });
+assert.match(outdatedLegacy, /remove it, configure Codex again, then restart Codex and T3 Code\./);
+assert.match(outdatedLegacy, /data-cli-action="remove-legacy">Remove legacy entry/);
+assert.doesNotMatch(outdatedLegacy, /data-cli-action="update"/);
+assert.match(cliContext.cliSetupRowHTML({ ...codexEvidence,
+  configuration: { condition: 'misconfigured', ownership: 'tracked', install_action: 'update', restore_action: 'restore' } }),
+  /Switcher entry differs from this server/);
 const informationalClient = {
   id: 'claude-code', name: 'Claude Code', capability: 'information_only',
   stage: 'protocol_validation_pending', configuration: { condition: 'not_checked' },

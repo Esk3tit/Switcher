@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -140,11 +141,28 @@ func replaceSpan(raw []byte, span textSpan, replacement string) []byte {
 	return append(out, raw[span.end:]...)
 }
 
-func generatedBlock(port int, newline string) string {
-	return strings.ReplaceAll(blockForPort(port), "\n", newline)
+func generatedBlock(port int, newline string) string { return blockFrom(block, port, newline) }
+
+func blockFrom(template string, port int, newline string) string {
+	return strings.ReplaceAll(templateForPort(template, port), "\n", newline)
 }
 
-func createInstall(raw []byte, exists bool, port int, path string) ([]byte, journal, error) {
+// knownBlocks are the entries a Switcher has written for a listener, the
+// current one first. An older one is recognized so it can be replaced or
+// removed, never written again.
+func knownBlocks(port int, newline string) []string {
+	return []string{generatedBlock(port, newline), blockFrom(olderBlock, port, newline)}
+}
+
+// ownedNewline is the line ending the journal's owned lines use.
+func ownedNewline(j journal) string { return strings.TrimPrefix(j.OwnedLine, providerLine) }
+
+// outdated reports an owned entry that is not the one this Switcher writes.
+func outdated(j journal) bool {
+	return j.OwnedBlock != generatedBlock(j.InstalledPort, ownedNewline(j))
+}
+
+func createInstall(raw []byte, exists bool, port int, path, template string) ([]byte, journal, error) {
 	layout, err := parseLayout(raw)
 	if err != nil {
 		return nil, journal{}, err
@@ -154,7 +172,7 @@ func createInstall(raw []byte, exists bool, port int, path string) ([]byte, jour
 	}
 	newline := eol(raw)
 	j := journal{Version: journalVersion, Path: path, Phase: "active", OwnedLine: providerLine + newline,
-		OriginalLine: "", OwnedBlock: generatedBlock(port, newline), InstalledPort: port, CreatedConfig: !exists}
+		OriginalLine: "", OwnedBlock: blockFrom(template, port, newline), InstalledPort: port, CreatedConfig: !exists}
 	out := append([]byte(nil), raw...)
 	if layout.selection.valid() {
 		j.OriginalLine = string(raw[layout.selection.start:layout.selection.end])
@@ -186,7 +204,7 @@ func ownedBlockSpan(raw []byte, layout tomlLayout, j journal) (textSpan, error) 
 	return textSpan{layout.block.start, layout.block.start + len(j.OwnedBlock)}, nil
 }
 
-func updateInstall(raw []byte, j journal, port int, reselect bool) ([]byte, journal, error) {
+func updateInstall(raw []byte, j journal, port int, reselect bool, template string) ([]byte, journal, error) {
 	layout, err := parseLayout(raw)
 	if err != nil {
 		return nil, j, err
@@ -214,7 +232,7 @@ func updateInstall(raw []byte, j journal, port int, reselect bool) ([]byte, jour
 			return nil, j, err
 		}
 	}
-	newBlock := generatedBlock(port, strings.TrimPrefix(j.OwnedLine, providerLine))
+	newBlock := blockFrom(template, port, ownedNewline(j))
 	out := replaceSpan(raw, blockSpan, newBlock)
 	j.OwnedBlock, j.InstalledPort = newBlock, port
 	if err := validateTOML(out); err != nil {
@@ -266,8 +284,11 @@ func knownLegacy(raw []byte, layout tomlLayout) (journal, bool) {
 	if !layout.block.valid() || layout.blockPort <= 0 {
 		return journal{}, false
 	}
-	for _, newline := range []string{"\n", "\r\n"} {
-		owned := generatedBlock(layout.blockPort, newline)
+	for _, owned := range append(knownBlocks(layout.blockPort, "\n"), knownBlocks(layout.blockPort, "\r\n")...) {
+		newline := "\n"
+		if strings.HasSuffix(owned, "\r\n") {
+			newline = "\r\n"
+		}
 		if !bytes.HasPrefix(raw[layout.block.start:layout.block.end], []byte(owned)) ||
 			strings.TrimSpace(string(raw[layout.block.start+len(owned):layout.block.end])) != "" {
 			continue
@@ -296,8 +317,9 @@ func readJournal(f *configFiles) (journal, bool, error) {
 		j.InstalledPort < 1 || j.InstalledPort > 65535 {
 		return journal{}, true, fmt.Errorf("%w: untrusted Codex ownership record", ErrConfigConflict)
 	}
-	newline := strings.TrimPrefix(j.OwnedLine, providerLine)
-	if (newline != "\n" && newline != "\r\n") || j.OwnedBlock != generatedBlock(j.InstalledPort, newline) ||
+	// A record an older Switcher kept names the entry it wrote then.
+	newline := ownedNewline(j)
+	if (newline != "\n" && newline != "\r\n") || !slices.Contains(knownBlocks(j.InstalledPort, newline), j.OwnedBlock) ||
 		(j.Phase == "active" && (j.Operation != "" || j.TargetPort != 0 || j.SourceDigest != "" || j.TargetDigest != "" || j.SourceExists || j.TargetExists)) {
 		return journal{}, true, fmt.Errorf("%w: malformed Codex ownership record", ErrConfigConflict)
 	}
@@ -317,12 +339,32 @@ func writeJournal(f *configFiles, j journal) error {
 	return f.replace(journalName, raw)
 }
 
+// pendingOutput recomputes what an interrupted operation was writing. An
+// older Switcher may have been writing its own entry: the one whose result
+// matches the recorded digest is finished, and setup replaces it afterwards.
 func pendingOutput(raw []byte, j journal) ([]byte, journal, error) {
 	switch j.Operation {
-	case "install":
-		return createInstall(raw, !j.CreatedConfig, j.TargetPort, j.Path)
-	case "update", "reselect":
-		return updateInstall(raw, j, j.TargetPort, j.Operation == "reselect")
+	case "install", "update", "reselect":
+		var first []byte
+		var firstJournal journal
+		var firstErr error
+		for i, template := range []string{block, olderBlock} {
+			var out []byte
+			var next journal
+			var err error
+			if j.Operation == "install" {
+				out, next, err = createInstall(raw, !j.CreatedConfig, j.TargetPort, j.Path, template)
+			} else {
+				out, next, err = updateInstall(raw, j, j.TargetPort, j.Operation == "reselect", template)
+			}
+			if err == nil && digest(out) == j.TargetDigest {
+				return out, next, nil
+			}
+			if i == 0 {
+				first, firstJournal, firstErr = out, next, err
+			}
+		}
+		return first, firstJournal, firstErr
 	case "restore":
 		out, err := restoreInstall(raw, j)
 		return out, j, err
@@ -331,15 +373,32 @@ func pendingOutput(raw []byte, j journal) ([]byte, journal, error) {
 	}
 }
 
-func finalizeJournal(f *configFiles, j journal) error {
+// finalizeJournal records the entry the finished operation left: owned.
+func finalizeJournal(f *configFiles, j journal, owned string) error {
 	if j.Operation == "restore" {
 		return f.remove(journalName)
 	}
 	j.Phase, j.Operation, j.SourceDigest, j.TargetDigest = "active", "", "", ""
 	j.SourceExists, j.TargetExists = false, false
 	j.InstalledPort, j.TargetPort = j.TargetPort, 0
-	j.OwnedBlock = generatedBlock(j.InstalledPort, strings.TrimPrefix(j.OwnedLine, providerLine))
+	j.OwnedBlock = owned
 	return writeJournal(f, j)
+}
+
+// writtenBlock finds which known entry an interrupted operation left in raw.
+func writtenBlock(raw []byte, j journal) (string, error) {
+	layout, err := parseLayout(raw)
+	if err != nil {
+		return "", err
+	}
+	for _, owned := range knownBlocks(j.TargetPort, ownedNewline(j)) {
+		probe := j
+		probe.OwnedBlock = owned
+		if _, err := ownedBlockSpan(raw, layout, probe); err == nil {
+			return owned, nil
+		}
+	}
+	return "", fmt.Errorf("%w: pending config write was changed", ErrConfigConflict)
 }
 
 func reconcileJournal(f *configFiles, j journal) (journal, bool, error) {
@@ -366,17 +425,24 @@ func reconcileJournal(f *configFiles, j journal) (journal, bool, error) {
 	} else if actual != j.TargetDigest || exists != j.TargetExists {
 		return j, true, fmt.Errorf("%w: config changed during pending operation", ErrConfigConflict)
 	}
-	if saved, present, err := f.read(f.base, false); err != nil || present != j.TargetExists || digest(saved) != j.TargetDigest {
+	saved, present, err := f.read(f.base, false)
+	if err != nil || present != j.TargetExists || digest(saved) != j.TargetDigest {
 		return j, true, fmt.Errorf("%w: pending config write was changed", ErrConfigConflict)
 	}
-	if err := finalizeJournal(f, j); err != nil {
+	owned := ""
+	if j.Operation != "restore" {
+		if owned, err = writtenBlock(saved, j); err != nil {
+			return j, true, err
+		}
+	}
+	if err := finalizeJournal(f, j, owned); err != nil {
 		return j, true, err
 	}
 	if j.Operation == "restore" {
 		return journal{}, false, nil
 	}
 	j.Phase, j.Operation, j.InstalledPort = "active", "", j.TargetPort
-	j.OwnedBlock = generatedBlock(j.InstalledPort, strings.TrimPrefix(j.OwnedLine, providerLine))
+	j.OwnedBlock = owned
 	j.TargetPort, j.SourceDigest, j.TargetDigest = 0, "", ""
 	j.SourceExists, j.TargetExists = false, false
 	return j, true, nil
@@ -417,7 +483,7 @@ func applyTransaction(f *configFiles, source []byte, sourceExists bool, target [
 	if saved, present, err := f.read(f.base, false); err != nil || present != j.TargetExists || digest(saved) != j.TargetDigest {
 		return fmt.Errorf("%w: config changed after write", ErrConfigConflict)
 	}
-	return finalizeJournal(f, j)
+	return finalizeJournal(f, j, generatedBlock(j.TargetPort, ownedNewline(j)))
 }
 
 // codexFault is replaced by transaction tests to simulate an interrupted
@@ -464,7 +530,7 @@ func installAt(path string, port int, reselect bool) error {
 		}
 		if layout.block.valid() {
 			legacy, known := knownLegacy(raw, layout)
-			if known && layout.selected == "switcher" &&
+			if known && layout.selected == "switcher" && !outdated(legacy) &&
 				layout.selection.valid() && string(raw[layout.selection.start:layout.selection.end]) == legacy.OwnedLine && legacy.InstalledPort == port {
 				return nil // a matching untracked legacy install is left as-is
 			}
@@ -473,7 +539,7 @@ func installAt(path string, port int, reselect bool) error {
 			}
 			return fmt.Errorf("%w: Switcher provider ID is already in use", ErrConfigConflict)
 		}
-		out, pending, err := createInstall(raw, exists, port, f.path)
+		out, pending, err := createInstall(raw, exists, port, f.path, block)
 		if err != nil {
 			return err
 		}
@@ -503,7 +569,8 @@ func installAt(path string, port int, reselect bool) error {
 	if selectionChanged && !reselect {
 		return fmt.Errorf("%w: %w", ErrConfigConflict, ErrSelectionChanged)
 	}
-	out, next, err := updateInstall(raw, j, port, reselect)
+	// An older Switcher's entry is replaced here too, at the same port.
+	out, next, err := updateInstall(raw, j, port, reselect, block)
 	if err != nil {
 		return err
 	}
@@ -630,7 +697,7 @@ func checkAt(path string, port int, expected string) Status {
 			status.Condition, status.Ownership, status.InstallAction = "conflict", "conflict", ""
 			return status
 		}
-		status.Ownership, status.RestoreAction = "tracked", "restore"
+		status.Ownership, status.RestoreAction, status.Outdated = "tracked", "restore", outdated(j)
 		if layout.selected == "switcher" && layout.selection.valid() && string(raw[layout.selection.start:layout.selection.end]) != j.OwnedLine {
 			status.Condition, status.Ownership, status.InstallAction, status.RestoreAction = "conflict", "conflict", "", ""
 			return status
@@ -642,7 +709,7 @@ func checkAt(path string, port int, expected string) Status {
 			}
 			return status
 		}
-		if j.InstalledPort == port {
+		if j.InstalledPort == port && !status.Outdated {
 			status.Condition, status.InstallAction = "ready", ""
 		} else {
 			status.Condition, status.InstallAction = "misconfigured", "update"
@@ -656,6 +723,7 @@ func checkAt(path string, port int, expected string) Status {
 			return status
 		}
 		status.Ownership, status.RestoreAction, status.InstallAction = "legacy_candidate", "remove_legacy", ""
+		status.Outdated = outdated(legacy)
 		if layout.selected == "switcher" && (!layout.selection.valid() || string(raw[layout.selection.start:layout.selection.end]) != legacy.OwnedLine) {
 			status.Condition, status.Ownership, status.RestoreAction = "conflict", "conflict", ""
 			return status
@@ -665,7 +733,7 @@ func checkAt(path string, port int, expected string) Status {
 		} else {
 			status.Condition = "not_selected"
 		}
-		if layout.selected == "switcher" && legacy.InstalledPort != port {
+		if layout.selected == "switcher" && (legacy.InstalledPort != port || status.Outdated) {
 			status.Condition = "misconfigured"
 		}
 		return status

@@ -239,6 +239,23 @@ on`), `menu_usage_bars`,
   against `compare.last_week` (the same days of the week before);
   "the last 7 days" is `--range 7`.
 - "Is the server busy?", "How are my machines doing?" See "Load" below.
+- "Codex says I'm not logged in", "T3 Code says the Codex CLI is not signed
+  in". Run `switcher setup --json` and read the `codex` client's
+  `configuration`. `outdated: true` means an older Switcher wrote Codex's
+  entry with `requires_openai_auth = true`, so Codex asks for its own login
+  although Switcher signs every request. With `install_action: "update"`,
+  run `switcher setup codex --json` (no `--yes`: `--undo` reverses it); with
+  `ownership: "legacy_candidate"` the entry has no record, so run
+  `switcher setup codex --remove-legacy --json`, then
+  `switcher setup codex --json`. Then tell the user to restart Codex and
+  T3 Code. Switcher's entry says `requires_openai_auth = false`: Codex sends
+  no login of its own to Switcher and never asks to sign in, so it needs no
+  `codex login`; Codex's built-in image tool is then off. Other fields:
+  `condition` (`ready`, `missing`, `not_selected`, `other_provider`,
+  `misconfigured`, `pending`, `conflict`, `invalid`), `install_action`
+  (`configure`, `update`, `reselect`), `restore_action` (`restore`,
+  `remove_legacy`) and `pending_operation` (an interrupted change that
+  `switcher setup codex` finishes).
 
 ## Load: how busy every computer is
 

@@ -178,7 +178,13 @@ is at the other end when pairing without a code.
   computer's Usage page. A computer's usage is kept under an id made from a
   secret that never leaves it, different for every host.
 - Codex CLI and every provider proxy on `127.0.0.1:8787`, and the T3 Code hub.
-  Their configuration does not change.
+  Their configuration does not change. Codex needs no login of its own on the
+  client: Switcher's Codex entry says `requires_openai_auth = false`, so Codex
+  sends no credential, never asks to sign in, and tools such as T3 Code see it
+  as ready; the host signs each request with its selected account, and the
+  client with its own while the host is away. An entry an older Switcher wrote
+  (`requires_openai_auth = true`) made Codex look signed out there:
+  `switcher setup codex` on the client replaces it.
 - Claude Code and Claude Desktop, once **Connect Claude Desktop** is done on the
   client: their Claude requests go to the host, which uses its selected Claude
   account (or the account picked for a conversation). Claude Code on the client

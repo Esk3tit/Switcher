@@ -117,6 +117,9 @@ func runSetup(c *ctx, args []string) error {
 		c.result(answer, human)
 		return nil
 	}
+	// The configuration carries what the dashboard shows: whether the file
+	// selects Switcher, what can be done about it, and whether the entry is
+	// an older Switcher's that has Codex ask for its own login (outdated).
 	var answer struct {
 		Clients []struct {
 			ID            string `json:"id"`
@@ -124,7 +127,13 @@ func runSetup(c *ctx, args []string) error {
 			Stage         string `json:"stage"`
 			NextStep      string `json:"next_step,omitempty"`
 			Configuration struct {
-				Condition string `json:"condition"`
+				Condition        string `json:"condition"`
+				ExpectedURL      string `json:"expected_url,omitempty"`
+				Ownership        string `json:"ownership,omitempty"`
+				InstallAction    string `json:"install_action,omitempty"`
+				RestoreAction    string `json:"restore_action,omitempty"`
+				PendingOperation string `json:"pending_operation,omitempty"`
+				Outdated         bool   `json:"outdated,omitempty"`
 			} `json:"configuration"`
 		} `json:"clients"`
 	}
@@ -140,6 +149,13 @@ func runSetup(c *ctx, args []string) error {
 		state := client.Configuration.Condition
 		if state == "" || state == "not_checked" {
 			state = client.Stage
+		}
+		if client.Configuration.Outdated && state == "misconfigured" {
+			client.NextStep = "an older Switcher's entry: Codex asks for its own login; run switcher setup codex, then restart Codex"
+			if client.Configuration.InstallAction != "update" {
+				client.NextStep = "an older Switcher's entry: Codex asks for its own login; run switcher setup codex --remove-legacy, then switcher setup codex, then restart Codex"
+			}
+			state = "needs update"
 		}
 		rows = append(rows, []string{client.Name, strings.ReplaceAll(state, "_", " "), client.NextStep})
 	}

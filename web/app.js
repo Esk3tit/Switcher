@@ -3199,7 +3199,9 @@ function cliSetupRowHTML(client) {
     other_provider: 'Another provider selected in file',
     misconfigured: 'Switcher entry differs from this server',
   };
-  const summary = claudeNative ? (client.login_kept ? 'Uses the selected account through the Desktop relay' : nativeUnavailable ? 'Native login switching unavailable' : 'Native login switching available') : codex ? (descriptions[condition] || 'Config status unknown')
+  // An older Switcher's entry has Codex ask for a login of its own.
+  const outdated = codex && client.configuration?.outdated === true;
+  const summary = claudeNative ? (client.login_kept ? 'Uses the selected account through the Desktop relay' : nativeUnavailable ? 'Native login switching unavailable' : 'Native login switching available') : codex ? (outdated && condition === 'misconfigured' ? 'Switcher entry needs an update' : descriptions[condition] || 'Config status unknown')
     : client.stage === 'protocol_validation_pending' ? 'Setup under validation' : 'Setup research';
   const readinessLabels = {
     oauth_coexistence_unverified: 'Native OAuth coexistence unverified',
@@ -3244,7 +3246,11 @@ function cliSetupRowHTML(client) {
     } else if (condition === 'conflict') {
       detail = 'This config cannot be changed safely. Inspect it manually before retrying.';
     }
-    if (client.configuration.ownership === 'legacy_candidate') {
+    if (outdated && condition === 'misconfigured') {
+      detail = client.configuration.ownership === 'legacy_candidate'
+        ? 'An older Switcher wrote this entry, so Codex asks for its own login: remove it, configure Codex again, then restart Codex and T3 Code.'
+        : 'An older Switcher wrote this entry, so Codex asks for its own login: update it, then restart Codex and T3 Code.';
+    } else if (client.configuration.ownership === 'legacy_candidate') {
       detail += ' This older Switcher entry has no recorded previous selection.';
     }
     const actionLabels = {

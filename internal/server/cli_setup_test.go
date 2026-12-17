@@ -250,3 +250,60 @@ requires_openai_auth = true
 		t.Fatalf("explicit legacy removal left Switcher setup: %v", err)
 	}
 }
+
+// An entry an older Switcher set up has Codex ask for a login of its own:
+// the status says so and offers the update, which replaces it in place.
+func TestCLISetupUpdatesAnOlderCodexEntry(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(configPath, []byte(`model_provider = "openai"`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := codexcfg.InstallAt(configPath, 9123); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{configPath, filepath.Join(filepath.Dir(configPath), "config.toml.switcher-state.json")} {
+		raw, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, bytes.Replace(raw, []byte("requires_openai_auth = false"), []byte("requires_openai_auth = true"), 1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &API{CodexConfigPath: configPath, Port: 9123}
+	w := httptest.NewRecorder()
+	a.handleCLISetup(w, setupRequest(http.MethodGet, "/api/cli-setup", "127.0.0.1:1234"))
+	var body struct {
+		Codex   map[string]any `json:"codex"`
+		Clients []struct {
+			ID            string         `json:"id"`
+			Configuration map[string]any `json:"configuration"`
+		} `json:"clients"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Codex["condition"] != "misconfigured" || body.Codex["install_action"] != "update" || body.Codex["outdated"] != true {
+		t.Fatalf("older entry status: %v", body.Codex)
+	}
+	for _, client := range body.Clients {
+		if client.ID == "codex" && (client.Configuration["outdated"] != true || client.Configuration["install_action"] != "update") {
+			t.Fatalf("Codex client row: %v", client.Configuration)
+		}
+	}
+	w = httptest.NewRecorder()
+	a.handleCLISetupInstall(w, setupRequest(http.MethodPost, "/api/cli-setup/codex/install", "127.0.0.1:1234"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("update: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), `"outdated"`) {
+		t.Fatalf("still outdated after the update: %s", w.Body.String())
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte("requires_openai_auth = false")) || bytes.Contains(raw, []byte("requires_openai_auth = true")) {
+		t.Fatalf("config after update:\n%s", raw)
+	}
+}
