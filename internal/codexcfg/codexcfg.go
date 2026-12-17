@@ -18,8 +18,8 @@ var (
 	ErrConfigConflict = errors.New("Codex configuration conflict")
 	// ErrInvalidConfig means the existing TOML needs manual repair first.
 	ErrInvalidConfig = errors.New("invalid Codex configuration")
-	// ErrLegacyOwnershipUnknown means an untracked Switcher-looking block
-	// cannot be removed without the explicit legacy-removal action.
+	// ErrLegacyOwnershipUnknown means Switcher has no record for the
+	// selection or entry. Only a recognized entry permits legacy removal.
 	ErrLegacyOwnershipUnknown = errors.New("legacy Switcher configuration has no ownership record")
 	// ErrSelectionChanged means a user switched away from Switcher after setup,
 	// or chose another provider since an interrupted change stopped.
@@ -159,7 +159,7 @@ var refusals = []struct {
 	{ErrHandedBack, "Switcher is handed back, and while it is, it does not point Codex at itself."},
 	{ErrSelectionChanged, "Codex's config.toml does not select Switcher."},
 	{ErrEntryRemoved, "Codex's config.toml changed after an interrupted change and no longer has Switcher in it."},
-	{ErrLegacyOwnershipUnknown, "an older Switcher's entry in Codex's config.toml has no record of the provider selected before it."},
+	{ErrLegacyOwnershipUnknown, "Switcher has no record of the previous provider in Codex's config.toml."},
 	{ErrInvalidConfig, "Codex's config.toml is not valid TOML."},
 	{ErrConfigConflict, "Switcher's own lines in Codex's config.toml are not as Switcher wrote them, or the file has a form Switcher does not edit."},
 }

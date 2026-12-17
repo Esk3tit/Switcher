@@ -176,13 +176,13 @@ func TestHandedBackCodexIsNotOfferedOrConfigured(t *testing.T) {
 		t.Fatalf("status while handed back: %v", config)
 	}
 	before, _ := os.ReadFile(path)
-	for _, command := range [][]string{{"setup", "codex"}, {"setup", "codex", "--reselect"}} {
+	for _, command := range [][]string{{"setup", "codex"}, {"setup", "codex", "--reselect"}, {"install"}, {"install", "--reselect"}} {
 		code, out, errOut := runCLI(t, url, command...)
 		if code == 0 || !strings.Contains(out+errOut, "handed back") {
 			t.Fatalf("%v while handed back: %d %s %s", command, code, out, errOut)
 		}
 		for _, rule := range codexMessageRules(t) {
-			if rule.MatchString(strings.TrimPrefix(errOut, "switcher setup: ")) {
+			if rule.MatchString(strings.TrimPrefix(errOut, "switcher "+command[0]+": ")) {
 				t.Errorf("the refusal names a next step (%s): %s", rule, errOut)
 			}
 		}
@@ -198,5 +198,21 @@ func TestHandedBackCodexIsNotOfferedOrConfigured(t *testing.T) {
 	}
 	if config := codexConfiguration(t, url); config["handed_back"] == true {
 		t.Fatalf("still handed back: %v", config)
+	}
+}
+
+func TestUndoBareSwitcherSelection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	writeConfig(t, path, switcherLine)
+	_, url := codexAPI(t, path)
+	for _, flag := range []string{"--undo", "--remove-legacy"} {
+		code, out, e := runCLI(t, url, "setup", "codex", flag)
+		fact := codexcfg.Selection(codexcfg.Check(path, 8787).Outcome)
+		if code == 0 || !strings.Contains(e, fact) || strings.Contains(e, "older Switcher") {
+			t.Fatalf("%s: %d %s %s", flag, code, out, e)
+		}
+		if raw, err := os.ReadFile(path); err != nil || string(raw) != switcherLine {
+			t.Fatalf("selection changed: %q %v", raw, err)
+		}
 	}
 }

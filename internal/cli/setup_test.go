@@ -99,3 +99,27 @@ func TestSetupRejectsCombinedActionsBeforeDispatch(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallUsesSetupRoutes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("method = %s", r.Method)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"route": r.URL.Path})
+	}))
+	defer srv.Close()
+	for _, route := range []string{"install", "reselect"} {
+		args := []string{"install", "--json"}
+		if route == "reselect" {
+			args = append(args, "--reselect")
+		}
+		code, out, e := run(t, srv.URL, "", args...)
+		if code != 0 || !strings.Contains(out, "/api/cli-setup/codex/"+route) {
+			t.Fatalf("%v: %d %s %s", args, code, out, e)
+		}
+	}
+	if code, _, _ := run(t, srv.URL, "", "install", "--undo"); code != exitUsage {
+		t.Fatal("install accepted --undo")
+	}
+}

@@ -136,7 +136,6 @@ export function createHandback({ api, confirm = async () => true, toast = () => 
       status = answer.handback || status;
       if (answer.warning) error = answer.warning;
       toast(status?.already_off ? 'Hand-back was already off' : on ? 'Your tools are handed back' : 'Switcher is set up again');
-      onChange(on);
       return true;
     } catch (e) {
       error = e.message || 'That did not work.';
@@ -144,6 +143,8 @@ export function createHandback({ api, confirm = async () => true, toast = () => 
     } finally {
       busy = false;
       await load();
+      // A failed transition can also change the file or leave a partial hand-back.
+      await onChange(!!status?.handed_back);
     }
   }
 

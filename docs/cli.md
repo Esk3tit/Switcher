@@ -52,6 +52,7 @@ does this for you, and a source build (`make install`) is the same binary.
 | `switcher away [on\|off\|remove --yes]` | The Tailscale add-on for use away from home |
 | `switcher phone [on\|off\|approve <code>\|deny <id>\|revoke <id> --yes]` | Use Switcher from your phone over Tailscale; see [phone](phone.md) |
 | `switcher desktop [connect\|disconnect\|restart --yes\|sync --yes]` | Route Claude Desktop through Switcher; `sync` copies the session pointers each account is missing so every account lists every Claude Code session (quits and reopens Claude Desktop, after backing up its indexes) |
+| `switcher install [--reselect]` | Alias for `switcher setup codex [--reselect]`. Both require the running server and refuse while handed back. |
 | `switcher setup [codex [--undo\|--test\|--reselect\|--remove-legacy]]` | Show CLI setup and verified Codex edits, change the Codex user file, or test the route. See [Codex setup](#codex-setup). |
 | `switcher hand-back [on --yes\|off]` | Hand every tool back to its provider before removing Switcher (Codex config, Claude Desktop settings, sharing, logins), or set everything up again |
 | `switcher settings [set key=value ...]` | Display, banked-reset and automatic Claude switching (`auto_switch_claude`) settings |

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { createHandback } from './toggles.js';
 import './app_flows_fixtures.mjs';
 
 // Exercise the actual async state handler without a browser or extra deps.
@@ -505,6 +506,47 @@ for (const outcome of ['success', 'no_active_account', 'handed_back', 'quota_or_
     assert.doesNotMatch(notices[0], /OpenAI|previous provider/);
   }
 }
+// Exercise the real hand-back callback with an already open setup card.
+// Even a failed transition may have changed the file or the hand-back state.
+{
+  let config = statuses.openai, fail = false, checks = 0;
+  const api = async (path, options) => {
+    if (path === '/api/cli-setup') {
+      checks++;
+      return { clients: [{ ...codexEvidence, configuration: config }] };
+    }
+    assert.equal(path, '/api/handback');
+    if (options && fail) throw new Error('transition failed');
+    const status = { handed_back: !!config.handed_back };
+    return options ? { handback: status } : status;
+  };
+  Object.assign(cliContext, { settingsPage: setupPage, createHandback, api, refreshState: async () => {},
+    confirmDialog: async () => true, machineWord: () => 'computer', data: {} });
+  const handback = vm.runInContext(source.slice(source.indexOf('const handback = createHandback('),
+    source.indexOf('const phoneSettings = createPhoneSettings(')) + '\nhandback', cliContext);
+  await listeners['#codex-setup-checkclick']();
+  const list = elements['#cli-setup-list'];
+  assert.equal(list.innerHTML, card('openai'));
+  let resolveOld;
+  cliContext.api = () => new Promise(resolve => { resolveOld = resolve; });
+  const old = listeners['#codex-setup-checkclick']();
+  cliContext.api = api;
+  for (fail of [false, true]) {
+    for (const on of [true, false]) {
+      const name = on ? 'openai handed back' : 'openai';
+      config = statuses[name];
+      const before = checks;
+      assert.equal(await handback.set(on), !fail);
+      assert.equal(checks, before + 1);
+      if (on && !fail) {
+        resolveOld({ clients: [codexEvidence] });
+        await old;
+      }
+      assert.equal(list.innerHTML, card(name));
+    }
+  }
+}
+
 const informationalClient = {
   id: 'claude-code', name: 'Claude Code', capability: 'information_only',
   stage: 'protocol_validation_pending', configuration: { condition: 'not_checked' },

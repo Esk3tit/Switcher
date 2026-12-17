@@ -498,7 +498,8 @@ A new provider lives in one package.
 ## Codex setup
 
 `switcher setup codex` (or `switcher install`) points the Codex user config at
-Switcher. `switcher setup codex --undo` (or `switcher uninstall`) removes
+Switcher. Both commands require the running server and respect hand-back,
+including with `--reselect`. `switcher setup codex --undo` (or `switcher uninstall`) removes
 the entry and restores the recorded selection or keeps your later choice.
 
 The entry it writes:
@@ -605,10 +606,13 @@ and `table_present` distinguishes a missing address from a missing table.
 A failure that is not one of the refusals below (ownership, a lock,
 reading or writing the file) keeps its cause in parentheses. While
 Switcher is handed back (`handed_back`), it offers and does no pointing
-Codex at itself. Setup and hand-back cannot interleave. The `busy` status
+Codex at itself. Hand-back waits up to five seconds for Codex checks and
+edits already in progress. New ones cannot start in the meantime. The `busy` status
 has no offers while a transition runs. `switcher hand-back off` reverses
 what hand-back did. With nothing handed back, it reports `already_off`
-and no steps.
+and no steps. After either transition, including a failure, the dashboard
+checks Codex again. If hand-back restores the entry during rollback, the
+Codex step reports the selection read back after that rollback.
 
 | Message | What it means |
 | --- | --- |
@@ -616,7 +620,7 @@ and no steps.
 | Nothing was changed: Codex's config.toml does not select Switcher. | Another provider, or no provider line, was chosen since; Codex keeps it. The status shows what can be done with it. |
 | Nothing was changed: Codex's config.toml has three quote marks in a row on line N (a multiline string, or inside a comment or another string), and Switcher does not edit a file that has them anywhere. | Status `triple_quotes`, with `line`. Switcher cannot safely tell its lines from the inside of such a string, so it edits no file that has `"""` or `'''` anywhere, in a comment or inside an ordinary string too. Removing Switcher's lines does not change that. |
 | Nothing was changed: Codex's config.toml changed after an interrupted change and no longer has Switcher in it. | Nothing of the interrupted change is left to finish. |
-| Nothing was changed: an older Switcher's entry in Codex's config.toml has no record of the provider selected before it. | Status `legacy_candidate`; only the older entry can be removed. |
+| Nothing was changed: Switcher has no record of the previous provider in Codex's config.toml. | An older recognized entry can be removed. A provider line selecting Switcher without a table stays untouched. |
 | Nothing was changed: Codex's config.toml is not valid TOML. | Status `invalid` (an unfinished multiline string too). |
 | Nothing was changed: Switcher is handed back, and while it is, it does not point Codex at itself. | Status `handed_back`. |
 

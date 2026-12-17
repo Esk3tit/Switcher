@@ -95,6 +95,7 @@ func init() {
 		{name: "away", args: "[on|off|remove --yes]", summary: "Reach your Macs from anywhere with the Tailscale add-on", run: runAway},
 		{name: "phone", args: "[on|off|approve <code>|deny <id>|revoke <id> --yes]", summary: "Use Switcher from your phone over Tailscale", help: phoneHelp, run: runPhone},
 		{name: "desktop", args: "[connect|disconnect|restart --yes|sync --yes]", summary: "Route Claude Desktop through Switcher; sync: every account lists every Claude Code session", run: runDesktop},
+		{name: "install", args: "[--reselect]", summary: "Alias for setup codex", run: runInstall},
 		{name: "setup", args: "[codex [--undo|--test|--reselect|--remove-legacy]]", summary: "Point CLI tools at Switcher", run: runSetup},
 		{name: "hand-back", args: "[on --yes|off]", summary: "Hand every tool back to its provider, or set Switcher up again", help: handBackHelp, run: runHandBack},
 		{name: "providers", args: "[order <p>...|hide <p>|show <p>]", summary: "Order the providers in the dashboard and menu bar, or hide one", help: providersHelp, run: runProviders},

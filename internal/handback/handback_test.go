@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"switcher/internal/codexcfg"
@@ -1065,4 +1066,69 @@ func TestHandBackNamesTripleQuotesAsTheirOwnProblem(t *testing.T) {
 	if got := readText(t, f.codexPath); got != config {
 		t.Fatalf("changed: %q", got)
 	}
+}
+
+func TestTransitionsWaitForStableSetup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := New(t.TempDir(), Deps{})
+		for _, transition := range []func(context.Context) (Status, error){m.HandBack, m.SetUp} {
+			done := make(chan error, 1)
+			m.WithStableSetup(func() {
+				go func() { _, err := transition(t.Context()); done <- err }()
+				synctest.Wait()
+				select {
+				case err := <-done:
+					t.Fatalf("transition ended during setup: %v", err)
+				default:
+				}
+				if m.WithStableSetup(func() {}) {
+					t.Fatal("new setup overtook a waiting transition")
+				}
+			})
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
+func TestStuckSetupReleasesTransition(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := New(t.TempDir(), Deps{})
+		m.WithStableSetup(func() {
+			start := time.Now()
+			_, err := m.HandBack(t.Context())
+			if !errors.Is(err, ErrBusy) || time.Since(start) == 0 || m.HandedBack() {
+				t.Fatalf("stuck setup after %v: %v", time.Since(start), err)
+			}
+		})
+		if _, err := m.HandBack(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestCodexStepAfterLoginRollback(t *testing.T) {
+	f := newFixture(t)
+	path := codexcfg.AuthPath(f.codexPath)
+	if err := os.Rename(path, path+".own"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path+".own", path); err != nil {
+		t.Fatal(err)
+	}
+	m := New(f.dir, f.deps())
+	if status, err := m.HandBack(t.Context()); err == nil || status.HandedBack {
+		t.Fatalf("login: %+v %v", status, err)
+	}
+	want := codexcfg.Selection(f.codex.Check())
+	for _, step := range m.Status().Steps {
+		if step.Tool == "codex" && step.Outcome != "failed" {
+			if !strings.Contains(step.Message, want) || strings.Contains(step.Message, "gone") {
+				t.Fatalf("after rollback: %q, want %q", step.Message, want)
+			}
+			return
+		}
+	}
+	t.Fatal("no Codex configuration step")
 }

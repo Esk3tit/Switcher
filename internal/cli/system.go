@@ -69,12 +69,23 @@ func runSettings(c *ctx, args []string) error {
 	return nil
 }
 
+func runInstall(c *ctx, args []string) error {
+	return setupCommand(c, "install", append([]string{"codex"}, args...))
+}
+
 func runSetup(c *ctx, args []string) error {
-	fs := c.flags("setup")
-	undo := fs.Bool("undo", false, "")
-	test := fs.Bool("test", false, "")
-	reselect := fs.Bool("reselect", false, "")
-	legacy := fs.Bool("remove-legacy", false, "")
+	return setupCommand(c, "setup", args)
+}
+
+func setupCommand(c *ctx, name string, args []string) error {
+	fs := c.flags(name)
+	var undo, test, reselect, legacy bool
+	fs.BoolVar(&reselect, "reselect", false, "")
+	if name == "setup" {
+		fs.BoolVar(&undo, "undo", false, "")
+		fs.BoolVar(&test, "test", false, "")
+		fs.BoolVar(&legacy, "remove-legacy", false, "")
+	}
 	pos, err := c.parse(fs, args, 0, 1)
 	if err != nil {
 		return err
@@ -84,12 +95,12 @@ func runSetup(c *ctx, args []string) error {
 		chosen bool
 		path   string
 	}{
-		{*undo, "/api/cli-setup/codex/restore"},
-		{*test, "/api/cli-setup/codex/test"},
+		{undo, "/api/cli-setup/codex/restore"},
+		{test, "/api/cli-setup/codex/test"},
 		// Another provider was picked in Codex's config since setup.
-		{*reselect, "/api/cli-setup/codex/reselect"},
+		{reselect, "/api/cli-setup/codex/reselect"},
 		// An older Switcher's setup, left beside the current one.
-		{*legacy, "/api/cli-setup/codex/remove-legacy"},
+		{legacy, "/api/cli-setup/codex/remove-legacy"},
 	} {
 		if action.chosen {
 			path = action.path
@@ -118,9 +129,9 @@ func runSetup(c *ctx, args []string) error {
 			return err
 		}
 		human := codexcfg.Selection(result.Codex.Outcome)
-		if *legacy || *undo {
+		if legacy || undo {
 			human = strings.TrimSpace("Switcher's entry is gone. " + human)
-		} else if *test {
+		} else if test {
 			// One real request through Switcher's Codex route; the Codex CLI
 			// itself is not run.
 			if result.Outcome != "success" {

@@ -124,22 +124,6 @@ func main() {
 		}
 		run(*port, *desktopRelayPort)
 
-	case args[0] == "install":
-		if len(args) > 2 || (len(args) == 2 && args[1] != "--reselect") {
-			log.Fatal("usage: switcher [-port N] install [--reselect]")
-		}
-		path := config.CodexConfigPath()
-		var err error
-		if len(args) == 2 {
-			err = codexcfg.ReselectAt(path, *port)
-		} else {
-			err = codexcfg.InstallAt(path, *port)
-		}
-		if err != nil {
-			log.Fatalf("switcher install: %v", err)
-		}
-		fmt.Printf("Codex user config checked at %s; native requests not tested.\n", path)
-
 	case args[0] == "uninstall":
 		if len(args) > 2 || (len(args) == 2 && args[1] != "--legacy-remove") {
 			log.Fatal("usage: switcher uninstall [--legacy-remove]")
@@ -152,7 +136,7 @@ func main() {
 			err = codexcfg.Uninstall(path)
 		}
 		if errors.Is(err, codexcfg.ErrLegacyOwnershipUnknown) {
-			log.Fatal("Switcher cannot recover the previous provider from this legacy config; use switcher uninstall --legacy-remove to remove only the known Switcher entry")
+			log.Fatal(codexcfg.Explain(err, codexcfg.Check(path, *port).Outcome))
 		}
 		if err != nil {
 			log.Fatalf("switcher uninstall: %v", err)

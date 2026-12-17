@@ -3082,7 +3082,7 @@ const handback = createHandback({
   toast,
   confirm: options => confirmDialog({ initialFocus: 'cancel', ...options }),
   scope: () => ({ machine: machineWord(data.platform), host: data.remote?.host || '' }),
-  onChange: () => refreshState(),
+  onChange: () => Promise.all([refreshState(), settingsPage.checkCLISetup?.()]),
 });
 
 const phoneSettings = createPhoneSettings({
@@ -3334,9 +3334,12 @@ function bindCLISetup(settingsPage) {
   const setupList = settingsPage.querySelector('#cli-setup-list');
   const setupAnnouncer = settingsPage.querySelector('#cli-setup-announcer');
   const setupStatus = settingsPage.querySelector('#cli-setup-status');
+  let latest = 0;
   async function checkCLISetup() {
+    const request = ++latest;
     try {
       const { clients } = await api('/api/cli-setup');
+      if (request !== latest) return;
       if (!Array.isArray(clients)) throw new Error('This Switcher server cannot inspect other CLIs yet');
       setupList.innerHTML = clients.map(cliSetupRowHTML).join('');
       // One glanceable line while the card is collapsed; the rows below hold
@@ -3347,11 +3350,13 @@ function bindCLISetup(settingsPage) {
         : `${clients.length} awaiting native validation`;
       setupAnnouncer.textContent = 'CLI setup checked';
     } catch (err) {
+      if (request !== latest) return;
       setupList.textContent = `Could not check CLI setup: ${err.message}`;
       setupStatus.textContent = 'Could not check local configuration';
       setupAnnouncer.textContent = 'Could not check CLI setup';
     }
   }
+  settingsPage.checkCLISetup = checkCLISetup;
   settingsPage.querySelector('#codex-setup-check').addEventListener('click', checkCLISetup);
   setupList.addEventListener('click', async (event) => {
     const button = event.target.closest('button[data-cli-action]');

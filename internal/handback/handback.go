@@ -130,19 +130,21 @@ type record struct {
 }
 
 // ErrBusy is returned while another hand-back or setup runs.
-var ErrBusy = errors.New("Switcher is already handing back or setting up; try again in a moment")
+var ErrBusy = errors.New("Switcher is busy")
 
 // errLoginKept: asked for a login, Claude Code turned out to have one.
 var errLoginKept = errors.New("Claude Code keeps its login")
 
 // Manager owns the hand-back state.
 type Manager struct {
-	path string
-	deps Deps
-	busy sync.RWMutex
-	mu   sync.Mutex
-	rec  *record
-	last []Step
+	path     string
+	deps     Deps
+	mu       sync.Mutex
+	changing bool
+	active   int // checks and edits that started before the transition
+	drained  chan struct{}
+	rec      *record
+	last     []Step
 }
 
 // New loads handback.json in dir. A Switcher that was handed back, or
@@ -170,14 +172,61 @@ func (m *Manager) apply(on bool) {
 }
 
 // WithStableSetup serializes external config checks and edits with both
-// hand-back transitions. The manager's own reversal already holds busy.
+// hand-back transitions. The manager's own reversal runs inside a transition.
 func (m *Manager) WithStableSetup(fn func()) bool {
-	if !m.busy.TryRLock() {
+	m.mu.Lock()
+	if m.changing {
+		m.mu.Unlock()
 		return false
 	}
-	defer m.busy.RUnlock()
+	m.active++
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.active--
+		if m.active == 0 && m.drained != nil {
+			close(m.drained)
+			m.drained = nil
+		}
+		m.mu.Unlock()
+	}()
 	fn()
 	return true
+}
+
+// Stop admitting new checks and edits before waiting for current ones.
+// A second transition still gets ErrBusy immediately.
+func (m *Manager) beginTransition(ctx context.Context) error {
+	m.mu.Lock()
+	if m.changing {
+		m.mu.Unlock()
+		return fmt.Errorf("%w handing back or setting up", ErrBusy)
+	}
+	m.changing = true
+	if m.active == 0 {
+		m.mu.Unlock()
+		return nil
+	}
+	drained := make(chan struct{})
+	m.drained = drained
+	m.mu.Unlock()
+
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	select {
+	case <-drained:
+		return nil
+	case <-wait.Done():
+		m.endTransition()
+		return fmt.Errorf("%w: Codex setup did not finish in time (%w)", ErrBusy, wait.Err())
+	}
+}
+
+func (m *Manager) endTransition() {
+	m.mu.Lock()
+	m.changing = false
+	m.drained = nil
+	m.mu.Unlock()
 }
 
 // Settle keeps a handed-back Switcher off sharing and its paired host.
@@ -185,10 +234,10 @@ func (m *Manager) WithStableSetup(fn func()) bool {
 // the menu saying both at once; each is turned off again and recorded, so
 // setting up again turns it back on.
 func (m *Manager) Settle() error {
-	if !m.busy.TryLock() {
-		return ErrBusy
+	if err := m.beginTransition(context.Background()); err != nil {
+		return err
 	}
-	defer m.busy.Unlock()
+	defer m.endTransition()
 	m.mu.Lock()
 	cur := m.rec
 	m.mu.Unlock()
@@ -276,10 +325,10 @@ func (m *Manager) save(rec *record) error {
 // handing back afresh: the tools' logins need Switcher's accounts, which it
 // stays off after such a restart.
 func (m *Manager) HandBack(ctx context.Context) (Status, error) {
-	if !m.busy.TryLock() {
-		return m.Status(), ErrBusy
+	if err := m.beginTransition(ctx); err != nil {
+		return m.Status(), err
 	}
-	defer m.busy.Unlock()
+	defer m.endTransition()
 	m.mu.Lock()
 	prev := m.rec
 	m.mu.Unlock()
@@ -324,6 +373,15 @@ func (m *Manager) HandBack(ctx context.Context) (Status, error) {
 		for i := len(undo) - 1; i >= 0; i-- {
 			if e := undo[i](); e != nil && undoErr == nil {
 				undoErr = e
+			}
+		}
+		// A rollback may have reinstalled the entry. Report the file as
+		// it stands now, keeping the failing step and its cause intact.
+		if rec.CodexConfig != "" {
+			for i, step := range steps {
+				if step.Tool == "codex" && step.Outcome == "done" {
+					steps[i].Message = codexcfg.Selection(m.deps.Codex.Check())
+				}
 			}
 		}
 		if undoErr != nil || carried {
@@ -580,10 +638,10 @@ func (e *codexError) Unwrap() error { return e.err }
 // again. A step that fails is reported; the rest still run, and that tool
 // can be set up again from its own settings.
 func (m *Manager) SetUp(ctx context.Context) (Status, error) {
-	if !m.busy.TryLock() {
-		return m.Status(), ErrBusy
+	if err := m.beginTransition(ctx); err != nil {
+		return m.Status(), err
 	}
-	defer m.busy.Unlock()
+	defer m.endTransition()
 	if !m.HandedBack() {
 		m.mu.Lock()
 		m.last = nil
@@ -600,7 +658,7 @@ func (m *Manager) SetUp(ctx context.Context) (Status, error) {
 	return m.Status(), nil
 }
 
-// setUp is SetUp with the busy lock held. It returns the tools that could
+// setUp is SetUp inside a transition. It returns the tools that could
 // not be set up again; an error means Switcher stayed handed back.
 func (m *Manager) setUp(ctx context.Context) ([]string, error) {
 	m.mu.Lock()

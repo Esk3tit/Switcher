@@ -178,6 +178,7 @@ the user says the subscription ends then.
 | How Antigravity's quota is read (agy, or Google sign-in) | `switcher antigravity [local on\|off\|sync\|dismiss\|mode local\|oauth] --json` |
 | Keep this Mac awake (macOS) | `switcher awake [on [2h\|18:30]\|off] [--display-sleep on\|off] [--lid on\|off] [--battery N] --json` |
 | Every account lists every Claude Code session in Claude Desktop (quits and reopens it) | `switcher desktop sync --yes --json` |
+| Connect Codex using the older command | `switcher install [--reselect] --json` is an alias for `switcher setup codex [--reselect] --json`. It needs the running server, uses the same offers and result, and also refuses while handed back. No `--yes`. |
 | Codex setup: status, connect, undo, test, select Switcher again, remove an old setup | `switcher setup [codex [--undo\|--test\|--reselect\|--remove-legacy]] --json` |
 | Is a newer Switcher out; install it (restarts Switcher) | `switcher update [check\|install --yes] --json` |
 | Stop Switcher (routing stops until it starts) | `switcher quit --yes --json` |
