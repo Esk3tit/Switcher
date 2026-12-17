@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -495,7 +494,11 @@ type settlement struct {
 // line and the entry must be a pair Switcher wrote, or it is a conflict. Once
 // Codex selects something else, that is the user's choice: the operation is
 // over, and the entry left behind only has to be one Switcher wrote.
-func settle(j journal, raw []byte, exists bool) (settlement, error) {
+func (src snapshot) settle() (settlement, error) {
+	j, raw, exists := src.j, src.raw, src.exists
+	if j.Phase == "" {
+		return settlement{journal: j}, nil
+	}
 	s := settlement{journal: j, state: owned, pending: j.Phase == "prepared"}
 	now := expectedFile{digest(raw), exists}
 	untouched := s.pending && now == expectedFile{j.SourceDigest, j.SourceExists}
@@ -557,24 +560,6 @@ func withoutEnding(line string) string {
 	return line
 }
 
-// settleRecord settles the record against the file, for a caller that holds the
-// lock, and drops a record that is over.
-func settleRecord(f *configFiles) (settlement, error) {
-	j, present, err := readJournal(f)
-	if err != nil || !present {
-		return settlement{}, err
-	}
-	raw, exists, err := f.read(f.base, false)
-	if err != nil {
-		return settlement{}, err
-	}
-	s, err := settle(j, raw, exists)
-	if err == nil && s.state == released {
-		err = f.remove(journalName)
-	}
-	return s, err
-}
-
 // entryGone reports that neither Switcher's entry nor its selection is in the
 // file. A user may have had that selection before setup, without an entry.
 func entryGone(layout tomlLayout, j journal) bool {
@@ -595,48 +580,9 @@ func providerIn(line string) any {
 	return parsed["model_provider"]
 }
 
-// readSelection sets what the file selects, read from a whole file that
-// parsed. A file that does not parse leaves it unknown: partial data is no
-// selection.
-func readSelection(status *Status, raw []byte) {
-	var parsed map[string]any
-	if toml.Unmarshal(raw, &parsed) != nil {
-		return
-	}
-	_, status.ProviderPresent = parsed["model_provider"]
-	provider, isString := parsed["model_provider"].(string)
-	status.Provider, status.ProviderKnown = provider, !status.ProviderPresent || isString
-	providers, _ := parsed["model_providers"].(map[string]any)
-	entry, present := providers[providerID].(map[string]any)
-	status.TablePresent = present
-	status.BaseURL, _ = entry["base_url"].(string)
-}
-
 // codexFault is replaced by transaction tests to simulate an interrupted
 // process between durable writes. Production always uses the no-op.
 var codexFault = func(string) error { return nil }
-
-func recoverAt(path string, port int) (Status, error) {
-	status, readErr := checkAt(path, port)
-	// Without a record there is nothing to do, so not even a lock is left.
-	if _, err := os.Lstat(filepath.Join(filepath.Dir(path), journalName)); errors.Is(err, os.ErrNotExist) {
-		return status, readErr
-	}
-	f, err := openConfigFiles(path, false, true)
-	if err != nil {
-		return status, err
-	}
-	defer f.close()
-	s, err := settleRecord(f)
-	if err != nil {
-		return status, err
-	}
-	raw, exists, err := f.read(f.base, false)
-	if err != nil {
-		return status, err
-	}
-	return statusOf(snapshot{raw, exists, s.journal}, port), nil
-}
 
 // execute takes a fresh snapshot under the lock. An offer is never a
 // precondition for a write, nor does the caller supply the planned bytes.

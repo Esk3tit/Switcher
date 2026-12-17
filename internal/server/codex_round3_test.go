@@ -153,7 +153,7 @@ func TestCodexFailuresKeepTheirCause(t *testing.T) {
 		t.Fatal("installed into a directory")
 	}
 	const cause = "expected a user-owned regular file"
-	if text := codexcfg.Explain(err, codexcfg.Check(path, 8787)); !strings.Contains(err.Error(), cause) || !strings.Contains(text, "("+cause+")") {
+	if text := codexcfg.Explain(err, codexcfg.Check(path, 8787).Outcome); !strings.Contains(err.Error(), cause) || !strings.Contains(text, "("+cause+")") {
 		t.Fatalf("the cause of %q is lost: %q", err, text)
 	}
 	_, url := codexAPI(t, path)

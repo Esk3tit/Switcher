@@ -6,45 +6,79 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
-func newStatus(port int) Status {
-	return Status{
-		Outcome: Outcome{Condition: "missing", Ownership: "none", ExpectedURL: fmt.Sprintf("http://127.0.0.1:%d/codex/v1", port)},
-		Offers:  []Offer{},
-	}
+// Check reports what the file holds and plans the available actions in
+// memory, without changing the file or the record.
+func Check(path string, port int) Status {
+	st, _ := checkAt(path, port)
+	return st
 }
 
 func checkAt(path string, port int) (Status, error) {
 	f, err := openConfigFiles(path, false, false)
-	var src snapshot
 	if errors.Is(err, os.ErrNotExist) {
-		src.j.Path = canonicalSystemAlias(filepath.Clean(path))
-	} else {
-		if err == nil {
-			defer f.close()
-			src, err = snapshotOf(f)
+		return snapshot{j: journal{Path: canonicalSystemAlias(filepath.Clean(path))}}.status(port), nil
+	}
+	var src snapshot
+	if err == nil {
+		defer f.close()
+		src, err = snapshotOf(f)
+	}
+	if err != nil {
+		file := newOutcome(port).conflict()
+		if src.exists {
+			file.readSelection(src.raw)
 		}
-		if err != nil {
-			status := newStatus(port)
-			status.Condition, status.Ownership, status.Refusal = "conflict", "conflict", Describe(err)
-			if src.exists {
-				readSelection(&status, src.raw)
-			}
-			return status, err
-		}
+		return Status{Outcome: file, Offers: []Offer{}, Refusal: Describe(err)}, err
 	}
 	return src.status(port), nil
 }
 
+// Recover looks past an interrupted change at what the file now holds, for
+// a caller about to undo the setup. It drops a record whose entry is gone
+// and otherwise writes nothing, so whatever fails next leaves the
+// interrupted change on record.
+func Recover(path string, port int) (Outcome, error) {
+	status, err := checkAt(path, port)
+	// Without a record there is nothing to do, so not even a lock is left.
+	if _, missing := os.Lstat(filepath.Join(filepath.Dir(path), journalName)); errors.Is(missing, os.ErrNotExist) {
+		return status.Outcome, err
+	}
+	f, err := openConfigFiles(path, false, true)
+	if err != nil {
+		return status.Outcome, err
+	}
+	defer f.close()
+	var src snapshot
+	var s settlement
+	src.j, _, err = readJournal(f)
+	if err == nil {
+		src.raw, src.exists, err = f.read(f.base, false)
+	}
+	if err == nil {
+		s, err = src.settle()
+	}
+	if err == nil && s.state == released {
+		err = f.remove(journalName)
+	}
+	if err != nil {
+		return status.Outcome, err
+	}
+	src.j = s.journal
+	return src.outcome(port), nil
+}
+
 func (src snapshot) status(port int) Status {
-	st := statusOf(src, port)
+	st := Status{Outcome: src.outcome(port), Offers: []Offer{}}
 	if src.j.Phase == "prepared" {
 		s, err := src.settle()
 		switch {
 		case err != nil:
 			if st.Condition != "invalid" && st.Condition != "triple_quotes" {
-				st.Condition, st.Ownership = "conflict", "conflict"
+				st.Outcome = st.conflict()
 			}
 			st.PendingOperation = src.j.Operation
 			return st
@@ -76,7 +110,7 @@ func (src snapshot) status(port int) Status {
 		}
 		st.Offers = append(st.Offers, Offer{
 			Action: action, Label: label, Route: string(op), Command: "switcher setup codex" + flag,
-			FileChanged: changed, Outcome: statusOf(target, port).Outcome,
+			FileChanged: changed, Outcome: target.outcome(port),
 		})
 	}
 	undo := func() { offer(restore, "restore", "Undo", " --undo") }
@@ -109,59 +143,84 @@ func (src snapshot) status(port int) Status {
 	return st
 }
 
-// statusOf describes a file whose record names no interrupted operation.
-func statusOf(src snapshot, port int) Status {
-	status := newStatus(port)
+func newOutcome(port int) Outcome {
+	return Outcome{Condition: "missing", Ownership: "none", ExpectedURL: fmt.Sprintf("http://127.0.0.1:%d/codex/v1", port)}
+}
+
+func (o Outcome) conflict() Outcome {
+	o.Condition, o.Ownership = "conflict", "conflict"
+	return o
+}
+
+// outcome describes the file and a finished record; what an interrupted
+// change means for them is status's to add.
+func (src snapshot) outcome(port int) Outcome {
+	o := newOutcome(port)
 	if !src.exists {
-		status.ProviderKnown = true
-		return status
+		o.ProviderKnown = true
+		return o
 	}
-	readSelection(&status, src.raw)
+	o.readSelection(src.raw)
 	layout, err := parseLayout(src.raw)
-	if err != nil {
-		status.Condition = "invalid"
-		var quotes *TripleQuotesError
-		switch {
-		case errors.As(err, &quotes):
-			status.Condition, status.Ownership, status.Line = "triple_quotes", "conflict", quotes.Line
-		case errors.Is(err, ErrConfigConflict):
-			status.Condition, status.Ownership = "conflict", "conflict"
-		}
-		return status
+	var quotes *TripleQuotesError
+	switch {
+	case errors.As(err, &quotes):
+		o.Condition, o.Ownership, o.Line = "triple_quotes", "conflict", quotes.Line
+		return o
+	case errors.Is(err, ErrConfigConflict):
+		return o.conflict()
+	case err != nil:
+		o.Condition = "invalid"
+		return o
 	}
-	entry, ownership := src.j, "tracked"
+	var entry journal
+	var known bool
 	switch {
 	case src.j.Phase == "active" && !entryGone(layout, src.j):
-		if _, err := ownedBlockSpan(src.raw, layout, src.j.OwnedBlock); err != nil {
-			status.Condition, status.Ownership = "conflict", "conflict"
-			return status
-		}
+		_, err := ownedBlockSpan(src.raw, layout, src.j.OwnedBlock)
+		entry, known, o.Ownership = src.j, err == nil, "tracked"
 	case layout.block.valid():
-		legacy, known := knownLegacy(src.raw, layout)
-		if !known {
-			status.Condition, status.Ownership = "conflict", "conflict"
-			return status
-		}
-		entry, ownership = legacy, "legacy_candidate"
+		entry, known = knownLegacy(src.raw, layout)
+		o.Ownership = "legacy_candidate"
+	case layout.selected == providerID:
+		o.Condition = "misconfigured"
+		return o
 	default:
-		switch {
-		case layout.selected == providerID:
-			status.Condition = "misconfigured"
-		case status.ProviderKnown && status.ProviderPresent:
-			status.Condition = "other_provider"
+		if o.ProviderKnown && o.ProviderPresent {
+			o.Condition = "other_provider"
 		}
-		return status
+		return o
 	}
-	status.Ownership, status.Outdated = ownership, outdated(entry)
+	if !known {
+		return o.conflict()
+	}
+	o.Outdated = outdated(entry)
 	switch {
 	case layout.selected != providerID:
-		status.Condition = "not_selected"
+		o.Condition = "not_selected"
 	case layout.line != entry.OwnedLine:
-		status.Condition, status.Ownership = "conflict", "conflict"
-	case entry.InstalledPort != port || status.Outdated:
-		status.Condition = "misconfigured"
+		return o.conflict()
+	case entry.InstalledPort != port || o.Outdated:
+		o.Condition = "misconfigured"
 	default:
-		status.Condition = "ready"
+		o.Condition = "ready"
 	}
-	return status
+	return o
+}
+
+// readSelection sets what the file selects, read from a whole file that
+// parsed. A file that does not parse leaves it unknown: partial data is no
+// selection.
+func (o *Outcome) readSelection(raw []byte) {
+	var parsed map[string]any
+	if toml.Unmarshal(raw, &parsed) != nil {
+		return
+	}
+	_, o.ProviderPresent = parsed["model_provider"]
+	provider, isString := parsed["model_provider"].(string)
+	o.Provider, o.ProviderKnown = provider, !o.ProviderPresent || isString
+	providers, _ := parsed["model_providers"].(map[string]any)
+	entry, present := providers[providerID].(map[string]any)
+	o.TablePresent = present
+	o.BaseURL, _ = entry["base_url"].(string)
 }

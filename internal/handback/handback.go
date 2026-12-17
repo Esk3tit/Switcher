@@ -32,10 +32,10 @@ import (
 
 // Codex is Switcher's Codex setup, codexcfg in production.
 type Codex interface {
-	Check() codexcfg.Status
+	Check() codexcfg.Outcome
 	// Recover is Check once an interrupted change is over, for undoing the
 	// setup next. Only the record of an entry that is gone changes.
-	Recover() (codexcfg.Status, error)
+	Recover() (codexcfg.Outcome, error)
 	Install() error
 	Uninstall() error
 	UninstallLegacy() error
@@ -563,13 +563,13 @@ func (e *notHandedBack) Unwrap() error { return e.err }
 // codexConfigError is a refused Codex change in the words the server uses
 // too (codexcfg.Explain): what happened, its cause, and what config.toml
 // selects as read back. The error itself stays wrapped.
-func codexConfigError(err error, status codexcfg.Status) error {
+func codexConfigError(err error, status codexcfg.Outcome) error {
 	return &codexError{err, status}
 }
 
 type codexError struct {
 	err    error
-	status codexcfg.Status
+	status codexcfg.Outcome
 }
 
 func (e *codexError) Error() string { return codexcfg.Explain(e.err, e.status) }

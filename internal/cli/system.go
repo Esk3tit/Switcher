@@ -120,7 +120,7 @@ func runSetup(c *ctx, args []string) error {
 		if err := json.Unmarshal(answer, &result); err != nil {
 			return err
 		}
-		human := codexcfg.Selection(result.Codex)
+		human := codexcfg.Selection(result.Codex.Outcome)
 		if *legacy || *undo {
 			human = strings.TrimSpace("Switcher's entry is gone. " + human)
 		} else if *test {
@@ -176,7 +176,7 @@ func runSetup(c *ctx, args []string) error {
 			if config.PendingOperation != "" {
 				facts = append(facts, "an interrupted "+map[string]string{"install": "setup", "update": "update", "reselect": "reselect", "restore": "undo"}[config.PendingOperation]+" is on record")
 			}
-			if selection := codexcfg.Selection(config.Status); selection != "" {
+			if selection := codexcfg.Selection(config.Outcome); selection != "" {
 				facts = append(facts, strings.TrimSuffix(strings.TrimPrefix(selection, "Codex's config.toml "), "."))
 			}
 			if config.HandedBack {

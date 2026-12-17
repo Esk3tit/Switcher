@@ -28,14 +28,14 @@ var (
 	// has since changed the file, and Switcher is not in it. Only a new setup
 	// adds it.
 	ErrEntryRemoved = errors.New("the Codex configuration changed after an interrupted change and no longer has Switcher in it")
+	// ErrHandedBack: Switcher is handed back, so it does not point Codex at
+	// itself; hand-back's own way back does that.
+	ErrHandedBack = errors.New("Switcher is handed back")
 	// ErrTripleQuotes means config.toml has three quote marks in a row
 	// somewhere: a multiline string, or inside a comment or another string.
 	// Switcher does not edit such a file, since it cannot tell its own lines
 	// from a multiline string's. A *TripleQuotesError says on which line; it
 	// also counts as ErrConfigConflict.
-	// ErrHandedBack: Switcher is handed back, so it does not point Codex at
-	// itself; hand-back's own way back does that.
-	ErrHandedBack   = errors.New("Switcher is handed back")
 	ErrTripleQuotes = errors.New("Codex's config.toml has three quote marks in a row")
 )
 
@@ -85,14 +85,6 @@ func UninstallLegacy(path string) error { return execute(path, 0, removeLegacy) 
 // provider. Ordinary InstallAt never takes over that selection silently.
 func ReselectAt(path string, port int) error { return execute(path, port, reselect) }
 
-// Recover is Check for a caller about to undo the setup: it looks past an
-// interrupted change at what the file now holds. It drops a record whose
-// entry is gone and otherwise writes nothing, so whatever fails next leaves
-// the interrupted change on record.
-func Recover(path string, port int) (Status, error) { return recoverAt(path, port) }
-
-func blockForPort(port int) string { return templateForPort(block, port) }
-
 func templateForPort(template string, port int) string {
 	return strings.Replace(template, ":8787/codex/v1", ":"+strconv.Itoa(port)+"/codex/v1", 1)
 }
@@ -104,8 +96,7 @@ type Status struct {
 	Refusal string  `json:"refusal,omitempty"`
 }
 
-// Offer describes one verified action. Outcome contains the target file
-// and record facts, without recursively predicting another set of offers.
+// Offer is one action the planner has verified, and what it leaves behind.
 type Offer struct {
 	Action      string  `json:"action"`
 	Label       string  `json:"label"`
@@ -115,8 +106,8 @@ type Offer struct {
 	Outcome     Outcome `json:"outcome"`
 }
 
-// Outcome is the observable configuration after an edit. Only the server
-// fills HandedBack, when composing the offers with its own policy.
+// Outcome is what config.toml and Switcher's record hold, now or after an
+// offered action. Only the server sets HandedBack: hand-back is its policy.
 type Outcome struct {
 	HandedBack       bool   `json:"handed_back,omitempty"`
 	Condition        string `json:"condition"`
@@ -211,7 +202,7 @@ func causeOf(err error) string {
 // Explain is the one message for a refused Codex change, on the server and
 // in hand-back alike: what happened, with its cause, what config.toml
 // selects as read back, and where to see what can be done.
-func Explain(err error, status Status) string {
+func Explain(err error, status Outcome) string {
 	text := Describe(err)
 	if selection := Selection(status); selection != "" {
 		text += " " + selection
@@ -221,7 +212,7 @@ func Explain(err error, status Status) string {
 
 // Selection says which provider config.toml selects, as read back from a
 // file that parsed; empty when that is unknown.
-func Selection(status Status) string {
+func Selection(status Outcome) string {
 	switch {
 	case !status.ProviderKnown:
 		return ""
@@ -235,12 +226,6 @@ func Selection(status Status) string {
 		return fmt.Sprintf("Codex's config.toml selects %q.", status.Provider)
 	}
 	return "Codex's config.toml has no model_provider line."
-}
-
-// Check plans the available actions in memory without changing the file or record.
-func Check(path string, port int) Status {
-	st, _ := checkAt(path, port)
-	return st
 }
 
 func validateTOML(raw []byte) error {

@@ -20,8 +20,8 @@ type codexFiles struct {
 	port int
 }
 
-func (c codexFiles) Check() codexcfg.Status             { return codexcfg.Check(c.path, c.port) }
-func (c codexFiles) Recover() (codexcfg.Status, error)  { return codexcfg.Recover(c.path, c.port) }
+func (c codexFiles) Check() codexcfg.Outcome            { return codexcfg.Check(c.path, c.port).Outcome }
+func (c codexFiles) Recover() (codexcfg.Outcome, error) { return codexcfg.Recover(c.path, c.port) }
 func (c codexFiles) Install() error                     { return codexcfg.InstallAt(c.path, c.port) }
 func (c codexFiles) Uninstall() error                   { return codexcfg.Uninstall(c.path) }
 func (c codexFiles) UninstallLegacy() error             { return codexcfg.UninstallLegacy(c.path) }

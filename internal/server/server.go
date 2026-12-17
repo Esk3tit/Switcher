@@ -395,7 +395,7 @@ func (a *API) writeCodexSetupError(w http.ResponseWriter, err error) {
 		errors.Is(err, codexcfg.ErrLegacyOwnershipUnknown) || errors.Is(err, codexcfg.ErrHandedBack) {
 		code = http.StatusConflict
 	}
-	writeJSON(w, code, map[string]string{"error": codexcfg.Explain(err, codexcfg.Check(a.cliSetupPath(), a.cliSetupPort()))})
+	writeJSON(w, code, map[string]string{"error": codexcfg.Explain(err, codexcfg.Check(a.cliSetupPath(), a.cliSetupPort()).Outcome)})
 }
 
 // Gate, edit and read-back are one operation with respect to hand-back.

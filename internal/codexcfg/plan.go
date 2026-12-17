@@ -31,13 +31,6 @@ type editPlan struct {
 	stop           error
 }
 
-func (src snapshot) settle() (settlement, error) {
-	if src.j.Phase == "" {
-		return settlement{}, nil
-	}
-	return settle(src.j, src.raw, src.exists)
-}
-
 // plan is pure. Both Check and the locked command use it, including the
 // verification of generated TOML and the size of the durable record.
 func plan(src snapshot, op operation, port int) (editPlan, error) {
