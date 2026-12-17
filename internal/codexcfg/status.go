@@ -71,6 +71,14 @@ func Recover(path string, port int) (Outcome, error) {
 	return src.outcome(port), nil
 }
 
+// commands are the command line's names for the operations.
+var commands = map[operation]string{
+	install:      "switcher setup codex",
+	reselect:     "switcher setup codex --reselect",
+	restore:      "switcher setup codex --undo",
+	removeLegacy: "switcher setup codex --remove-legacy",
+}
+
 func (src snapshot) status(port int) Status {
 	st := Status{Outcome: src.outcome(port), Offers: []Offer{}}
 	if src.j.Phase == "prepared" {
@@ -91,7 +99,7 @@ func (src snapshot) status(port int) Status {
 
 	// Choose the relevant operations, then let the same planner as the
 	// command decide which are possible. Pending is never itself an offer.
-	offer := func(op operation, action, label, flag string) {
+	offer := func(op operation, action, label string) {
 		change, err := plan(src, op, port)
 		if err != nil {
 			st.Refusal = causeOf(err)
@@ -109,11 +117,11 @@ func (src snapshot) status(port int) Status {
 			label = "Clear interrupted change"
 		}
 		st.Offers = append(st.Offers, Offer{
-			Action: action, Label: label, Route: string(op), Command: "switcher setup codex" + flag,
+			Action: action, Label: label, Route: string(op), Command: commands[op],
 			FileChanged: changed, Outcome: target.outcome(port),
 		})
 	}
-	undo := func() { offer(restore, "restore", "Undo", " --undo") }
+	undo := func() { offer(restore, "restore", "Undo") }
 	switch {
 	case st.Condition == "invalid" || st.Ownership == "conflict":
 	case st.Condition == "stop_once":
@@ -123,22 +131,22 @@ func (src snapshot) status(port int) Status {
 		case "restore":
 			undo()
 		case "reselect":
-			offer(reselect, "reselect", "Resume Codex change", " --reselect")
+			offer(reselect, "reselect", "Resume Codex change")
 		default:
-			offer(install, "resume", "Resume Codex change", "")
+			offer(install, "resume", "Resume Codex change")
 		}
 	case st.Ownership == "legacy_candidate":
-		offer(removeLegacy, "remove_legacy", "Remove legacy entry", " --remove-legacy")
+		offer(removeLegacy, "remove_legacy", "Remove legacy entry")
 	case st.Ownership == "tracked":
 		switch st.Condition {
 		case "misconfigured":
-			offer(install, "update", "Update Codex config", "")
+			offer(install, "update", "Update Codex config")
 		case "not_selected":
-			offer(reselect, "reselect", "Select Switcher again", " --reselect")
+			offer(reselect, "reselect", "Select Switcher again")
 		}
 		undo()
 	default:
-		offer(install, "configure", "Configure Codex", "")
+		offer(install, "configure", "Configure Codex")
 	}
 	return st
 }
