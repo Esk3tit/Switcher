@@ -525,7 +525,7 @@ func (c *Checker) installAndRestartFor(unattended bool) error {
 		chmod:      os.Chmod,
 		syncDir:    syncDirectory,
 		exec: func(path string) error {
-			time.Sleep(300 * time.Millisecond) // let the HTTP response flush
+			time.Sleep(300 * time.Millisecond)
 			return reexec.Exec(path, os.Args, os.Environ())
 		},
 	})
