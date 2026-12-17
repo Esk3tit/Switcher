@@ -270,16 +270,31 @@ on`), `menu_usage_bars`,
   `restore` (an undo) with `switcher setup codex --undo --json`, `reselect`
   with `switcher setup codex --reselect --json`, `install` or `update` with
   `switcher setup codex --json`; any other command would reverse it. If that
-  fails because Codex selects another provider, or because its configuration
-  no longer has Switcher in it, the user changed it since: their file was
-  left alone and nothing is pending any more, so the same command would now
-  override their choice. Do not repeat it. Run `switcher setup --json`, tell
-  the user which provider is selected, and set Codex up again only if they
-  ask. If it fails because the configuration changed or cannot be safely
-  edited, someone edited Switcher's own lines: nothing was changed and the
-  change is still pending. Show the user those lines and ask whether to put
-  them back or to remove both, the `model_provider = "switcher"` line and
-  the `[model_providers.switcher]` table; then run the same command again.
+  fails with "Codex selects another provider" or "no longer has Switcher in
+  it", the user changed the file since (chose another provider, wrote their
+  old provider line differently, took Switcher out or deleted the file):
+  their file was left alone and nothing is pending any more, so the same
+  command would now override their choice. Do not repeat it. Run
+  `switcher setup --json`, tell the user which provider is selected, and
+  set Codex up again only if they ask. If it fails with "changed or cannot
+  be safely edited" (also `condition: "conflict"`), someone edited
+  Switcher's own lines: nothing was changed and an interrupted change stays
+  pending. Show the user those lines and ask whether to put them back or to
+  remove both, the `model_provider = "switcher"` line and the
+  `[model_providers.switcher]` table; then run the same command again. Do
+  not edit config.toml yourself. "Fix the existing Codex configuration"
+  means the file is not valid TOML; the user fixes it.
+  How Switcher edits config.toml, to explain a refusal: it adds and removes
+  whole lines only (a last line without an ending gets one, which undo
+  leaves); only the provider line and the table it wrote are its own, and
+  comments the user puts below the table stay theirs; after an
+  interruption it compares its record with the file before acting and
+  writes nothing until then; and it checks the result before saving,
+  refusing anything that would change another setting or line. Three cases
+  it cannot tell apart: with a record from an older release, an edited
+  entry plus an edit elsewhere; a config.toml setup created, the user
+  deleted after an interruption, comes back when setup runs again; a table
+  copied in by hand identical to Switcher's counts as Switcher's.
   Switcher's entry says `requires_openai_auth = false`: Codex sends no login
   of its own to Switcher and never asks to sign in, so it needs no
   `codex login`; Codex's built-in image tool is then off. Other fields:

@@ -538,24 +538,67 @@ selected, setup would take that choice over, so the entry is only reported
 (`--remove-legacy` alone removes it and keeps the choice). An entry someone
 edited is left alone and reported as a conflict.
 
-An interrupted change is finished by running the same command again, also
-when config.toml was edited meanwhile: Switcher goes by what the file holds.
-If you have since picked another provider, deleted the file or taken
-Switcher's entry out, setup stops once and says so instead of overriding
-that; run again, it is a new setup. Undo still takes the entry out and keeps
-the provider you picked. While Codex selects Switcher, the provider line and
-the entry must be a pair Switcher wrote; if either was edited, setup, undo
-and hand-back change nothing and the change stays on record. Put the lines
-back, or remove both (the `model_provider = "switcher"` line and the
-`[model_providers.switcher]` table), and run the command again.
+### How Switcher edits config.toml
 
-Setup and undo compare the file before and after an edit and refuse to save
-one that would change anything but Switcher's own lines; a last line without
-a line ending gets one, which undo leaves. A setting added to Switcher's
-table, under a header of its own too, is an edit of the entry. An entry
-copied in by hand that is identical to the recorded one counts as
-Switcher's, and so does an entry left behind by an interrupted change once
-Codex selects another provider, if it is one Switcher wrote there. Going back
+Setup, update, select-again, undo and hand-back follow four rules:
+
+1. **Whole lines.** Switcher adds and removes whole lines. If the file's
+   last line has no line ending, setup gives it one, and undo leaves it.
+   Setup puts one blank line above its table; undo removes only that blank
+   line, never one of yours, and never joins two of your lines.
+2. **Only its own lines.** Switcher's lines are the `model_provider =
+   "switcher"` line and the `[model_providers.switcher]` table it wrote.
+   Comments you put below that table are yours and stay, also under an
+   older Switcher's table. Any other change inside the table (a value, a
+   comment on one of its lines, a setting added to it, also under a header
+   spelled another way or a subtable) makes it yours: Switcher reports a
+   conflict and leaves it alone.
+3. **Settle, then act.** After an interruption Switcher first compares its
+   record with the file as it is now, without writing anything, and then
+   does what was asked from there:
+   - Codex still selects Switcher: the provider line and the table must be
+     a pair Switcher wrote, or nothing changes and the interrupted change
+     stays on record.
+   - Codex selects something else (you chose another provider, or wrote
+     your old provider line differently, with a comment or other quotes):
+     the interrupted change is over. Setup and select-again stop once and
+     say so instead of overriding your choice; asked again, they set
+     Codex up anew. Undo removes the table only if it is one Switcher
+     wrote there, and keeps your provider.
+   - Both of Switcher's settings are gone: the record is dropped.
+   An invalid config.toml is reported as invalid and the record kept. A
+   command that fails forgets nothing, and hand-back only looks: it drops
+   a record only when Switcher's table is gone.
+4. **Check before saving.** Before writing, Switcher compares the file
+   before and after the edit and refuses to save unless the result is at
+   most 4 MiB, every other setting parses to the same value, every other
+   non-blank line is unchanged and in the same order, and Switcher's two
+   settings are exactly as it writes them (after setup) or gone with your
+   provider back (after undo).
+
+When Switcher refuses, it says why and changes nothing:
+
+| Message | Way out |
+| --- | --- |
+| Codex configuration changed or cannot be safely edited, so nothing was changed. If Switcher's lines in it were edited, put them back, or remove both: the `model_provider = "switcher"` line and the `[model_providers.switcher]` table | Put the lines back as they were, or delete both, then run the command again. |
+| Codex selects another provider, so nothing was changed; select Switcher again only if Codex should use it | Nothing to fix: Codex keeps your provider. `switcher setup codex --reselect` uses Switcher again; `--undo` takes Switcher's table out. |
+| Codex's configuration changed after an interrupted change and no longer has Switcher in it, so nothing was changed; set Codex up again only if it should use Switcher | Nothing to fix. `switcher setup codex` sets it up anew. |
+| Fix the existing Codex configuration before configuring Switcher | config.toml is not valid TOML; fix it, then run the command again. |
+
+Hand-back gives the same way out: "fix it, or remove both of Switcher's
+settings yourself".
+
+Three cases cannot be told apart, and are accepted:
+
+- With a record from Switcher before this release, an entry you edited
+  together with an edit elsewhere in the file can look like an
+  interrupted change's own output.
+- If setup created config.toml, was interrupted, and you then deleted the
+  file, running setup again creates it again.
+- A table copied in by hand that is byte for byte the one Switcher
+  recorded counts as Switcher's.
+
+Going back
 to an older Switcher afterwards: hand Codex back or run
 `switcher setup codex --undo` first, since an older Switcher does not accept
 the new entry's record.
