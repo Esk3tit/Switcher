@@ -199,8 +199,9 @@ func TestTheSkillKeepsTheUsersCodexChoice(t *testing.T) {
 		"`install_action: \"reselect\"` is `switcher setup codex --reselect --json`",
 		"`restore_action: \"restore\"` is `switcher setup codex --undo --json`",
 		"connect Codex to Switcher again (`switcher setup codex`, `--reselect`) only when the user explicitly asks for that",
-		"Removed: nothing of Switcher's is left, so do not run setup or `--reselect`",
-		"`condition: \"multiline_string\"` (error \"has a multiline string\") is not an edit of Switcher's lines",
+		"When the user has changed the file, run `switcher setup --json` and run only what it then offers.",
+		"`condition: \"triple_quotes\"` (error \"three quote marks in a row on line N\", the line in `line`) is not an edit of Switcher's lines",
+		"They never name a next step; the next step comes only from `switcher setup --json`",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the skill lacks %q", want)
@@ -208,7 +209,9 @@ func TestTheSkillKeepsTheUsersCodexChoice(t *testing.T) {
 	}
 	// After the user removed Switcher's lines, running the interrupted command
 	// again would set Codex up anew.
-	for _, never := range []string{"or to remove both, the `model_provider = \"switcher\"` line and the `[model_providers.switcher]` table; then run the same command again"} {
+	// Removing Switcher's lines is no general way on, and a multiline
+	// string cannot be fixed by rewriting it alone.
+	for _, never := range []string{"or to remove both", "write that string on one line", "multiline_string"} {
 		if strings.Contains(text, never) {
 			t.Errorf("the skill still says %q", never)
 		}

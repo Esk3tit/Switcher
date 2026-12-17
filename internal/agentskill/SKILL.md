@@ -267,37 +267,40 @@ on`), `menu_usage_bars`,
   it with `switcher setup codex --json` only if they asked for Switcher).
   Run only what the status offers, and connect Codex to Switcher again
   (`switcher setup codex`, `--reselect`) only when the user explicitly asks
-  for that. With `condition: "pending"` a change was
-  interrupted and something of it is left: finish it the way it was going,
-  by `pending_operation`:
+  for that. Switcher's Codex messages state facts only: what happened and
+  which provider config.toml selects, read back from the file ("Codex's
+  config.toml selects \"ollama\"."). They never name a next step; the next
+  step comes only from `switcher setup --json` (`install_action`,
+  `restore_action`, `pending_operation`, and the `offers:` column of the
+  plain table). After any refusal or result, tell the user the facts and
+  read the status again before running anything else. With
+  `condition: "pending"` a change was interrupted and something of it is
+  left: finish it the way it was going, by `pending_operation`:
   `restore` (an undo) with `switcher setup codex --undo --json`, `reselect`
   with `switcher setup codex --reselect --json`, `install` or `update` with
   `switcher setup codex --json`; any other command would reverse it. If that
-  fails with "Codex selects another provider" or "no longer has Switcher in
-  it", the user changed the file since (chose another provider, wrote their
-  old provider line differently, took Switcher out or deleted the file):
-  their file was left alone and nothing is pending any more, so the same
-  command would now override their choice. Do not repeat it. Run
+  fails with "does not select Switcher" or "no longer has
+  Switcher in it", the user changed the file since (chose another provider,
+  wrote their old provider line differently, took Switcher out or deleted
+  the file): their file was left alone and nothing is pending any more, so
+  the same command would now override their choice. Do not repeat it. Run
   `switcher setup --json`, tell the user which provider is selected, and
-  set Codex up again only if they ask. If it fails with "changed or cannot
-  be safely edited" (`condition: "conflict"`; with `pending_operation` an
-  interrupted change is still on record), someone edited Switcher's own
-  lines: nothing was changed. Show the user those lines and ask whether to
-  put them back or to remove both, the `model_provider = "switcher"` line
-  and the `[model_providers.switcher]` table. Put back: run
-  `switcher setup --json` and do what it offers. Removed: nothing of
-  Switcher's is left, so do not run setup or `--reselect`; run
-  `switcher setup --json`, tell the user Codex no longer uses Switcher,
-  and connect it again only if they ask. Do not edit config.toml yourself.
-  `condition: "multiline_string"` (error "has a multiline string") is not
-  an edit of Switcher's lines: config.toml holds a string in three quotes,
-  such as `developer_instructions = """..."""`, and Switcher does not edit
-  such a file at all; removing Switcher's lines does not help. Tell the
-  user; the way on is to write that string on one line (`\n` for line
-  breaks) and ask again, or to change the provider settings by hand.
-  `condition: "invalid"` ("Fix the existing Codex configuration") means
-  the file is not valid TOML, an unfinished multiline string too; the user
-  fixes it.
+  set Codex up again only if they ask. If it fails with "not as Switcher
+  wrote them" (`condition: "conflict"`; with `pending_operation` an
+  interrupted change is still on record), Switcher's own lines were
+  edited or the file has a form Switcher does not edit: nothing was
+  changed. Show the user Switcher's lines (the `model_provider = "switcher"`
+  line and the `[model_providers.switcher]` table) and say so; do not edit
+  config.toml yourself. When the user has changed the file, run
+  `switcher setup --json` and run only what it then offers.
+  `condition: "triple_quotes"` (error "three quote marks in a row on line
+  N", the line in `line`) is not an edit of Switcher's lines: config.toml
+  has `"""` or `'''` somewhere, in a multiline string such as
+  `developer_instructions = """..."""`, inside a comment, or inside another
+  string, and Switcher does not edit such a file at all, whatever else it
+  holds. Tell the user the line; nothing is offered while it is there.
+  `condition: "invalid"` ("is not valid TOML") means the file does not
+  parse, an unfinished multiline string too; nothing is offered.
   How Switcher edits config.toml, to explain a refusal: it adds and removes
   whole lines only (a last line without an ending gets one, which undo
   leaves); only the provider line and the table it wrote are its own, and
@@ -313,8 +316,11 @@ on`), `menu_usage_bars`,
   of its own to Switcher and never asks to sign in, so it needs no
   `codex login`; Codex's built-in image tool is then off. Other fields:
   `condition` (`ready`, `missing`, `not_selected`, `other_provider`,
-  `misconfigured`, `pending`, `conflict`, `multiline_string`, `invalid`),
-  `pending_operation` (also beside `conflict`), `scope`,
+  `misconfigured`, `pending`, `conflict`, `triple_quotes`, `invalid`,
+  `unreadable`), `pending_operation` (also beside `conflict`), `provider`
+  (the `model_provider` config.toml selects, read back; empty when it has
+  no such line), `line` (with `triple_quotes`, where the first three quote
+  marks are), `scope`,
   `expected_url`, `install_action` (`configure`, `update`, `reselect`),
   `restore_action` (`restore`, `remove_legacy`).
 

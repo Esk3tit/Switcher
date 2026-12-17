@@ -3187,6 +3187,27 @@ function lanStateText(status) {
   return ip;
 }
 
+// codexSelectionText says which provider Codex's config.toml selects, as
+// read back from the file; empty when the file cannot be read as TOML.
+function codexSelectionText(config) {
+  const condition = config?.condition;
+  if (!condition || condition === 'invalid' || condition === 'unreadable') return '';
+  if (condition === 'conflict' && !config.provider) return '';
+  if (config.provider === 'switcher') return 'Codex’s config.toml selects Switcher.';
+  if (config.provider) return `Codex’s config.toml selects "${config.provider}".`;
+  return 'Codex’s config.toml has no model_provider line.';
+}
+
+// codexDoneText says what a Codex action did, with the provider read back
+// from the file afterwards.
+function codexDoneText(route, codex) {
+  const done = { install: 'Codex user config updated and checked; native requests are not tested.',
+    reselect: 'Codex user config updated and checked; native requests are not tested.',
+    restore: 'Switcher’s entry is gone.', 'remove-legacy': 'The older Switcher entry is gone.' }[route] || 'Codex user config checked.';
+  const selection = codexSelectionText(codex);
+  return selection ? `${done} ${selection}` : done;
+}
+
 function cliSetupRowHTML(client) {
   const codex = client.id === 'codex' && client.capability === 'configure_user_file';
   const claudeNative = client.id === 'claude-code' && client.capability === 'switch_native_login';
@@ -3202,7 +3223,7 @@ function cliSetupRowHTML(client) {
     misconfigured: 'Switcher entry differs from this server',
     pending: 'An interrupted change is waiting',
     conflict: 'Switcher cannot edit this config safely',
-    multiline_string: 'Config has a multiline string',
+    triple_quotes: 'Config has three quote marks in a row',
   };
   // An older Switcher's entry has Codex ask for a login of its own.
   const outdated = codex && client.configuration?.outdated === true;
@@ -3238,37 +3259,42 @@ function cliSetupRowHTML(client) {
   }
   const actions = [];
   if (codex) {
+    // Facts only: what the file holds and what happened. What can be done
+    // next is the buttons below, which come from the status.
+    const config = client.configuration;
+    const operations = { install: 'setup', update: 'update', reselect: 'reselect', restore: 'undo' };
     if (condition === 'ready') {
-      detail = `The inspected user file points to ${client.configuration.expected_url}. Native login and request routing have not been tested.`;
-    } else if (condition === 'invalid' || condition === 'unreadable') {
-      detail = 'Fix the inspected config manually, then check again.';
-    } else if (condition === 'multiline_string') {
-      detail = 'Switcher does not edit a config.toml with a string in three quotes, such as developer_instructions, and changed nothing. Write that string on one line, with \\n for line breaks, then check again; or change the provider settings yourself.';
+      detail = `Codex’s config.toml points Codex to ${config.expected_url}. Native login and request routing have not been tested.`;
+    } else if (condition === 'invalid') {
+      detail = 'Codex’s config.toml is not valid TOML. Switcher changed nothing.';
+    } else if (condition === 'unreadable') {
+      detail = 'Switcher could not read Codex’s config.toml.';
+    } else if (condition === 'triple_quotes') {
+      detail = `Codex’s config.toml has three quote marks in a row on line ${config.line} (a multiline string, or inside a comment or another string). Switcher does not edit a file that has them anywhere and changed nothing.`;
     } else if (condition === 'missing') {
-      detail = 'Configure Codex user settings for this Switcher listener.';
+      detail = 'Codex’s config.toml has no entry for Switcher.';
     } else if (condition === 'not_selected') {
-      detail = client.configuration.ownership === 'legacy_candidate'
-        ? 'Codex uses another provider; an older Switcher’s entry is still in the file. Removing it keeps that provider.'
-        : client.configuration.install_action === 'reselect'
-          ? 'Codex uses another provider; Switcher’s entry is still in the file. Select Switcher again to use it, or restore the previous setup to take the entry out and keep that provider.'
-          : 'Codex has no provider line, so it does not use Switcher; Switcher’s entry is still in the file. Restoring the previous setup takes the entry out.';
+      detail = config.ownership === 'legacy_candidate'
+        ? 'An older Switcher’s entry is in the file and is not selected.'
+        : 'Switcher’s entry is in the file and is not selected.';
     } else if (condition === 'other_provider') {
-      detail = 'Codex uses another provider and Switcher is not in the file. Configure Codex only if it should use Switcher.';
+      detail = 'Switcher is not in the file.';
     } else if (condition === 'misconfigured') {
-      detail = 'The inspected user file does not currently select this Switcher listener.';
+      detail = `Switcher’s entry in the file does not point to this Switcher (${config.expected_url}).`;
     } else if (condition === 'pending') {
-      detail = client.configuration.pending_operation === 'restore'
-        ? 'Undoing Switcher’s setup stopped partway; checking did not touch the file. Resume finishes it: Switcher’s entry goes, and Codex gets its previous provider back, or keeps one you have chosen since.'
-        : `${{ update: 'Updating Switcher’s entry', reselect: 'Selecting Switcher again' }[client.configuration.pending_operation] || 'Setting Codex up'} stopped partway; checking did not touch the file. Resume finishes it. If you have chosen another provider since, Resume changes nothing and says so.`;
+      detail = `An interrupted ${operations[config.pending_operation] || 'change'} is on record; checking did not touch the file.`;
     } else if (condition === 'conflict') {
-      detail = 'Nothing was changed. If Switcher’s own lines in config.toml were edited, put them back and check again. Or remove both, the model_provider = "switcher" line and the [model_providers.switcher] table: then nothing of Switcher’s is left, and Codex uses Switcher again only if you configure it.';
+      detail = 'Switcher’s own lines in config.toml are not as Switcher wrote them, or the file has a form Switcher does not edit. Switcher changed nothing.';
     }
     if (outdated && condition === 'misconfigured') {
-      detail = client.configuration.ownership === 'legacy_candidate'
-        ? 'An older Switcher wrote this entry, so Codex asks for its own login: remove it, configure Codex again, then restart Codex and T3 Code.'
-        : 'An older Switcher wrote this entry, so Codex asks for its own login: update it, then restart Codex and T3 Code.';
-    } else if (client.configuration.ownership === 'legacy_candidate') {
+      detail = 'An older Switcher wrote this entry, so Codex asks for its own login. Codex and T3 Code read the entry when they start.';
+    }
+    if (config.ownership === 'legacy_candidate') {
       detail += ' This older Switcher entry has no recorded previous selection.';
+    }
+    if (condition !== 'ready') {
+      const selection = codexSelectionText(config);
+      if (selection) detail += ` ${selection}`;
     }
     const actionLabels = {
       configure: 'Configure Codex', update: 'Update Codex config',
@@ -3729,8 +3755,8 @@ async function renderSettings() {
       if (route === 'test') {
         const outcomes = {
           success: 'Switcher Codex route responded; native Codex CLI not tested',
-          no_active_account: 'Select an active Codex account first',
-          handed_back: 'Switcher has handed Codex back to OpenAI; set it up again to test its route',
+          no_active_account: 'Route not tested: no Codex account is active',
+          handed_back: 'Route not tested: Switcher has handed Codex back to OpenAI',
           quota_or_rate_limit: 'Route test inconclusive: upstream quota or rate limit',
           upstream_unauthorized: 'Route test inconclusive: upstream rejected this token',
           model_or_request_rejected: 'Route test inconclusive: fixed model or request rejected',
@@ -3739,7 +3765,7 @@ async function renderSettings() {
         };
         toast(outcomes[result.outcome] || 'Switcher route test inconclusive; native CLI not tested');
       } else {
-        toast('Codex user config updated and checked; native requests are not tested');
+        toast(codexDoneText(route, result.codex));
       }
     } catch (err) { toast(err.message); }
     finally { button.disabled = false; await checkCLISetup(); }

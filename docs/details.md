@@ -582,18 +582,29 @@ Setup, update, select-again, undo and hand-back follow four rules:
    settings are exactly as it writes them (after setup) or gone with your
    provider back (after undo).
 
-When Switcher refuses, it says why and changes nothing:
+When Switcher refuses, it says what it found and changes nothing. Its
+messages, on the command line, in hand-back and on the dashboard, state
+facts only: what happened, and which provider config.toml selects, read
+back from the file afterwards (`Codex's config.toml selects "ollama".`).
+They never name a command or an action to take; what can be done next
+comes only from the status (`install_action`, `restore_action`,
+`pending_operation`, the `offers:` column of `switcher setup` and the
+buttons in Settings → CLI setup), so it is always right for the file as it
+is. A test walks every condition and asserts this.
 
-| Message | Way out |
+| Message | What it means |
 | --- | --- |
-| Codex configuration changed or cannot be safely edited, so nothing was changed. If Switcher's lines in it were edited, put them back, or remove both: the `model_provider = "switcher"` line and the `[model_providers.switcher]` table | Put the lines back as they were and run the command again. Or delete both: nothing of Switcher's is left to finish, and Codex uses Switcher again only if you set it up again. |
-| Codex selects another provider, so nothing was changed; select Switcher again only if Codex should use it | Nothing to fix: Codex keeps your provider. To use Switcher again, take the action the status offers: Select Switcher again (`--reselect`) needs a `model_provider` line to replace; without one, undo (`--undo`) and set Codex up again. |
-| Codex's config.toml has a multiline string (three quotes, such as `developer_instructions = """..."""`), which Switcher does not edit, so nothing was changed | Status `multiline_string`. Switcher cannot tell its lines from a string's, so it edits no file with one; removing Switcher's lines does not help. Write the string on one line, with `\n` for line breaks, and run the command again, or change the provider settings yourself. |
-| Codex's configuration changed after an interrupted change and no longer has Switcher in it, so nothing was changed; set Codex up again only if it should use Switcher | Nothing to fix. `switcher setup codex` sets it up anew. |
-| Fix the existing Codex configuration before configuring Switcher | config.toml is not valid TOML (an unfinished multiline string too); fix it, then run the command again. |
+| Nothing was changed: Switcher's own lines in Codex's config.toml are not as Switcher wrote them, or the file has a form Switcher does not edit. | Status `conflict`. The `model_provider = "switcher"` line or the `[model_providers.switcher]` table was edited, or the file holds something Switcher does not edit. |
+| Nothing was changed: Codex's config.toml does not select Switcher. | Another provider, or no provider line, was chosen since; Codex keeps it. The status shows what can be done with it. |
+| Nothing was changed: Codex's config.toml has three quote marks in a row on line N (a multiline string, or inside a comment or another string), and Switcher does not edit a file that has them anywhere. | Status `triple_quotes`, with `line`. Switcher cannot safely tell its lines from the inside of such a string, so it edits no file that has `"""` or `'''` anywhere, in a comment or inside an ordinary string too. Removing Switcher's lines does not change that. |
+| Nothing was changed: Codex's config.toml changed after an interrupted change and no longer has Switcher in it. | Nothing of the interrupted change is left to finish. |
+| Nothing was changed: an older Switcher's entry in Codex's config.toml has no record of the provider selected before it. | Status `legacy_candidate`; only the older entry can be removed. |
+| Nothing was changed: Codex's config.toml is not valid TOML. | Status `invalid` (an unfinished multiline string too). |
 
-Hand-back gives the same way out: "fix it, or remove both of Switcher's
-settings yourself".
+Each message ends with the selection read back from the file, when the
+file can be read, and "Check Codex status for what Switcher can do." A
+setup, undo or reselect that succeeds says the same way which provider
+the file selects afterwards. Hand-back reports the same facts.
 
 Three cases cannot be told apart, and are accepted:
 
