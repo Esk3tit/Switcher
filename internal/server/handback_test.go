@@ -78,10 +78,16 @@ func TestASetUpThatStaysHandedBackIsAConflict(t *testing.T) {
 	codexDir := codexTempDir(t)
 	config := filepath.Join(codexDir, "config.toml")
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "handback.json"), []byte(`{"phase":"handed_back","since":"2026-11-01T12:00:00Z","codex_login":"codex-1"}`), 0o600)
-	os.WriteFile(codexcfg.AuthPath(config), []byte(`{"tokens":{"access_token":"a2","refresh_token":"codex-r2","account_id":"acct"}}`), 0o600)
 	account := store.Account{ID: "codex-1", Provider: "codex", Token: store.Token{AccessToken: "a", RefreshToken: "r", AccountID: "acct"}}
 	api := &API{Handback: handback.New(dir, handback.Deps{Codex: handback.CodexFiles(config, 8787, nil), Accounts: keptAccounts{account}})}
+	// Have Switcher write the original login and checkpoint its digest
+	// before Codex refreshes it and adoption fails.
+	if _, err := api.Handback.HandBack(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codexcfg.AuthPath(config), []byte(`{"tokens":{"access_token":"a2","refresh_token":"codex-r2","account_id":"acct"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	mux := http.NewServeMux()
 	api.registerHandbackRoutes(mux)
 	w := phoneRequest(mux, http.MethodPost, "/api/handback", "127.0.0.1:5000", map[string]bool{"enabled": false})

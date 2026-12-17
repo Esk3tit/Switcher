@@ -58,7 +58,7 @@ func stepText(s Status) string {
 }
 
 func TestRecordedProfile(t *testing.T) {
-	for _, which := range []string{"same", "other", "gone", "gone with login", "old"} {
+	for _, which := range []string{"same", "other", "other missing", "gone", "gone with login", "old"} {
 		t.Run(which, func(t *testing.T) {
 			f := newFixture(t)
 			if which == "gone with login" {
@@ -76,12 +76,16 @@ func TestRecordedProfile(t *testing.T) {
 				}
 			}
 			if which != "same" {
-				f.codexPath = filepath.Join(codexTempDir(t), "config.toml")
+				dir := codexTempDir(t)
+				if which == "other missing" {
+					dir = filepath.Join(dir, ".codex")
+				}
+				f.codexPath = filepath.Join(dir, "config.toml")
 				f.codex = CodexFiles(f.codexPath, 8787, nil)
 			}
 			m := New(f.dir, f.deps())
 			st, err := m.SetUp(t.Context())
-			if which == "other" {
+			if which != "same" && which != "old" {
 				if err == nil || !strings.Contains(err.Error(), original) || !strings.Contains(err.Error(), f.codexPath) || !st.HandedBack || !f.accounts.handedBack || f.desktop.configured || f.sharing.on {
 					t.Fatalf("mismatch: %+v %v", st, err)
 				}
@@ -90,11 +94,7 @@ func TestRecordedProfile(t *testing.T) {
 			if err != nil || st.HandedBack {
 				t.Fatalf("off: %+v %v", st, err)
 			}
-			if strings.HasPrefix(which, "gone") {
-				if f.codex.Check().Condition == "ready" || !strings.Contains(stepText(st), "directory") || strings.Contains(stepText(st), "may still hold") != (which == "gone with login") {
-					t.Fatalf("missing: %+v", st)
-				}
-			} else if f.codex.Check().Condition != "ready" {
+			if f.codex.Check().Condition != "ready" {
 				t.Fatal("not reconnected")
 			}
 		})
@@ -322,7 +322,7 @@ func TestSwappedProfileNeverReclaimsOrWritesLogin(t *testing.T) {
 }
 
 func TestProfileMustStillBeADirectory(t *testing.T) {
-	for _, kind := range []string{"gone same path", "gone unresolved", "symlink", "file", "different without entry"} {
+	for _, kind := range []string{"gone unresolved", "symlink", "file", "different without entry"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newFixture(t)
 			if _, err := New(f.dir, f.deps()).HandBack(t.Context()); err != nil {
@@ -441,5 +441,112 @@ func TestParentLinkAfterHandBack(t *testing.T) {
 	}
 	if st, err := m.SetUp(t.Context()); err == nil || !st.HandedBack || !f.accounts.handedBack {
 		t.Fatal("reversal followed a replacement parent")
+	}
+}
+
+func TestMissingMatchingProfile(t *testing.T) {
+	for _, kind := range []string{"never ran", "entry", "login"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newFixture(t)
+			if kind == "never ran" {
+				f.codexPath = filepath.Join(codexTempDir(t), ".codex", "config.toml")
+				f.codex = CodexFiles(f.codexPath, 8787, nil)
+			}
+			if kind == "login" {
+				if err := f.codex.Uninstall(); err != nil {
+					t.Fatal(err)
+				}
+				f.selectForCodex(store.Account{ID: "codex-1", Provider: "codex",
+					Token: store.Token{AccessToken: "a", RefreshToken: "r", AccountID: "acct"}})
+			}
+			if _, err := New(f.dir, f.deps()).HandBack(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Dir(f.codexPath)
+			if kind != "never ran" {
+				if err := os.RemoveAll(dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st, err := New(f.dir, f.deps()).SetUp(t.Context())
+			if err != nil || st.HandedBack || f.accounts.handedBack || !f.desktop.configured || !f.sharing.on {
+				t.Fatalf("reversal did not resume the other tools: %v", err)
+			}
+			if strings.Contains(stepText(st), loginWarning) != (kind != "never ran") {
+				t.Error("warning does not match the recorded Codex changes")
+			}
+			if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+				t.Error("created a Codex directory")
+			}
+		})
+	}
+}
+
+// Codex creates its own login for the same account between Switcher's
+// initial check and the exclusive create in WriteLogin.
+type competingLogin struct {
+	Codex
+	create func()
+}
+
+func (c competingLogin) WriteLogin(tokens codexcfg.AuthTokens) (string, error) {
+	c.create()
+	return c.Codex.WriteLogin(tokens)
+}
+
+func TestFailedWriteLoginPreservesIndependentLogin(t *testing.T) {
+	f, m, acct := handedBackWithCodexLogin(t)
+	if _, err := m.SetUp(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	path := codexcfg.AuthPath(f.codexPath)
+	var independent string
+	original := f.codex
+	f.codex = competingLogin{original, func() {
+		if _, err := original.WriteLogin(codexcfg.AuthTokens{
+			IDToken: idToken(acct.Email), AccountID: acct.Token.AccountID, AccessToken: "other", RefreshToken: "independent",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		independent = readText(t, path)
+	}}
+	st, err := New(f.dir, f.deps()).HandBack(t.Context())
+	if !errors.Is(err, os.ErrExist) || st.HandedBack || f.accounts.handedBack || f.codex.Check().Condition != "ready" {
+		t.Fatalf("expected failed exclusive creation and completed rollback: %v", err)
+	}
+	if len(f.accounts.adopted) != 0 {
+		t.Error("adopted an independent login")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != independent {
+		t.Error("removed or changed an independent login")
+	}
+}
+
+// A stopped write has a checkpoint naming the selected account but no
+// digest. A login found after restart may have been created by Codex.
+func TestRecoveryRequiresLoginDigest(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		f, _, acct := handedBackWithCodexLogin(t)
+		path := codexcfg.AuthPath(f.codexPath)
+		raw := readText(t, path)
+		f.leaveRecord(t, `{"phase":"handing_back","codex_login":"`+acct.ID+`","codex_path":"`+f.codexPath+`"}`)
+		m := New(f.dir, f.deps())
+		action := m.SetUp
+		if retry {
+			action = m.HandBack
+		}
+		st, err := action(t.Context())
+		if err != nil || st.HandedBack != retry {
+			t.Fatalf("retry=%v: %v", retry, err)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != raw {
+			t.Error("changed login without proof of creation")
+		}
+		if !retry && !strings.Contains(stepText(st), loginWarning) {
+			t.Error("reversal omitted the possible login")
+		}
+		if retry && m.current().CodexLogin != "" {
+			t.Error("retry claimed a login without proof")
+		}
 	}
 }

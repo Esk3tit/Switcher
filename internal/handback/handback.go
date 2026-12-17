@@ -342,15 +342,21 @@ const loginWarning = "Codex may still hold a Switcher account's login."
 
 // The server keeps its resolved path until it restarts. Check ancestors
 // too, since Lstat of just the leaf would follow a replaced parent.
-func physicalDirectory(dir string) bool {
+func checkProfileDirectory(dir string) error {
+	var missing error
 	for {
 		info, err := os.Lstat(dir)
-		if err != nil || !info.IsDir() {
-			return false
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			missing = err // Still check for a symlink above the missing component.
+		case err != nil:
+			return err
+		case !info.IsDir():
+			return fmt.Errorf("%q is not a plain directory", dir)
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return true
+			return missing
 		}
 		dir = parent
 	}
@@ -367,18 +373,20 @@ func (m *Manager) checkProfile(rec *record) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("Switcher stays handed back. The record names %q. Codex was not checked: %w", rec.CodexPath, err)
 		}
-		dir := filepath.Dir(rec.CodexPath)
-		if current == rec.CodexPath && physicalDirectory(dir) {
-			return "", nil
+		if current != rec.CodexPath {
+			return "", fmt.Errorf("Switcher stays handed back. The record names %q and this Switcher manages %q.", rec.CodexPath, current)
 		}
-		if _, statErr := os.Lstat(dir); current != rec.CodexPath && errors.Is(statErr, os.ErrNotExist) {
-			msg := "The recorded Codex directory is gone. Codex was skipped."
-			if rec.CodexLogin != "" {
-				msg += " " + loginWarning
+		err := checkProfileDirectory(filepath.Dir(current))
+		if errors.Is(err, os.ErrNotExist) {
+			if rec.CodexConfig == "" && rec.CodexLogin == "" {
+				return "", nil
 			}
-			return msg, nil
+			return "The recorded Codex directory is gone. Codex was skipped. " + loginWarning, nil
 		}
-		return "", fmt.Errorf("Switcher stays handed back. The record names %q and this Switcher manages %q. The recorded profile must match and be a directory without symlinks.", rec.CodexPath, current)
+		if err != nil {
+			return "", fmt.Errorf("Switcher stays handed back. Could not check the recorded profile %q: %w", current, err)
+		}
+		return "", nil
 	}
 	// A new hand-back, or a 1.1.0 record without a profile.
 	if err != nil {
@@ -433,6 +441,13 @@ func (t *transition) finish() Status {
 // reclaim takes back the login the record says Codex was given, if any.
 func (t *transition) reclaim() (took, adopted bool, err error) {
 	if t.skip != "" || t.rec.CodexLogin == "" {
+		return false, false, nil
+	}
+	// The first checkpoint records intent. Only a successful exclusive
+	// write supplies a digest. A competing Codex login can use the same
+	// account, so matching the account alone cannot authorize reclaim.
+	if t.rec.CodexLoginDigest == "" {
+		t.rec.CodexLogin = ""
 		return false, false, nil
 	}
 	if t.deps.Accounts == nil || t.deps.Codex == nil {
@@ -780,6 +795,8 @@ func (m *Manager) SetUp(ctx context.Context) (Status, error) {
 	}
 	if t.skip != "" {
 		t.note("codex", "skipped", t.skip)
+	} else if t.rec.CodexLogin != "" && t.rec.CodexLoginDigest == "" {
+		t.note("codex-login", "warning", "Switcher could not verify that it wrote the Codex login and left it alone. "+loginWarning)
 	}
 	// A login handed to Codex must go back to Switcher, with any refreshed
 	// tokens, before the accounts can resume.

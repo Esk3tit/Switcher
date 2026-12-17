@@ -676,13 +676,18 @@ profile after hand-back on. Other profiles can still select Switcher.
 Reversal and retry compare the recorded path exactly with the server's
 resolved profile. Switcher never follows a replacement link from the
 record to a new profile. A mismatch refuses the entire operation and
-names both paths. Only a missing recorded directory with a different
-resolved server profile skips Codex, with a warning if a login was given.
-A missing directory at the same path blocks reversal. If Codex has never
-run and its default directory never existed, create the empty directory
-with `mkdir -m 700 "$HOME/.codex"` and retry `switcher hand-back off`.
-For a moved profile, restore the original directory instead. A 1.1.0
-record has no path, so reversal uses the current server profile.
+names both paths, even if either directory is missing. If the paths match
+and the directory is missing, reversal finishes without creating it.
+A user who never ran Codex can turn hand-back off normally. If the record
+lists a Codex entry or login, Switcher skips Codex and warns that it may
+still hold a Switcher account's login. A 1.1.0 record has no path, so
+reversal uses the current server profile.
+
+Switcher records the intended account before creating Codex's login.
+Only a successful write supplies the digest needed to take that login
+back. If another login appears first, rollback leaves it alone. After
+an interruption without a recorded digest, reversal leaves the login
+alone and reports the risk.
 
 If you moved the folder or put it behind a symlink, restore the original
 directory at its recorded path before reversing hand-back. To disconnect

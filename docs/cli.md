@@ -142,9 +142,11 @@ It does not edit the file or test the native CLI.
   accounts remain stopped.
 - Reversal and retry compare the exact saved path, even if a symlink now
   redirects it. A mismatch blocks the operation and names both paths.
-  Move the folder back before retrying. If the old directory is missing
-  and the server manages a different resolved profile, Switcher skips
-  Codex. See [recovery and login removal](details.md#codex-setup).
+  This holds even if either directory is missing. If the paths match
+  and the directory is absent, reversal succeeds without creating it.
+  A recorded entry or login then produces a `notice`. An interrupted
+  login write without a recorded digest also leaves the login alone.
+  See [recovery and login removal](details.md#codex-setup).
 
 See [how Switcher edits config.toml](details.md#how-switcher-edits-configtoml).
 

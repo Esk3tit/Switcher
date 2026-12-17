@@ -306,9 +306,11 @@ on`), `menu_usage_bars`,
   `handback_damaged`. Report the login risk before clearing, and any
   `notice` even on success. A refused reversal with `handback.handed_back`
   true leaves accounts stopped. Report both paths on a mismatch, including
-  a redirected symlink. Keep the original profile in place. If the
-  recorded directory is missing and the server manages a different
-  profile, Codex is skipped. If reconnection alone fails, hand-back
+  a redirected symlink or a missing directory. If the paths match,
+  a missing directory allows reversal without creating it. Report the
+  login warning if the record lists a Codex entry or login. An interrupted
+  write without a recorded digest leaves Codex's login alone. Report that
+  warning too. If reconnection alone fails, hand-back
   is off. Read the failed step's `offers` and reconnect only on request.
   In `pending`, `pending_operation` says what was interrupted. Never infer
   an action from it. Follow only the matching offer. If a command says
