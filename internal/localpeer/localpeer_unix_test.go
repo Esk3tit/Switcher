@@ -693,6 +693,7 @@ func TestOnlyTheFirstSelfTestIsWaitedFor(t *testing.T) {
 // self-test again instead. (One whose sender is gone is refused: see
 // TestGoneSenderIsNotThisUser.)
 func TestOpenConnectionsWhoseOwnerIsUnseenAreServed(t *testing.T) {
+	t.Setenv(AllowOthersEnv, "")
 	real, wasServe := lookup, serveUnseen
 	defer func() { lookup, serveUnseen = real, wasServe }()
 	lookup = func(*net.TCPAddr, *net.TCPAddr, time.Time) (socket, bool) { return socket{}, false }
@@ -702,27 +703,20 @@ func TestOpenConnectionsWhoseOwnerIsUnseenAreServed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		guarded := SameUser(ln)
+		guarded := SameUser(ln).(*sameUser)
 		defer guarded.Close()
-		taken := make(chan net.Conn, 1)
-		go func() {
-			if conn, err := guarded.Accept(); err == nil {
-				taken <- conn
-			}
-		}()
 		conn, err := net.Dial("tcp4", ln.Addr().String())
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer conn.Close()
-		checked := ownConnection(conn)
-		select {
-		case c := <-taken:
-			c.Close()
-			return true, checked
-		case <-time.After(time.Second):
-			return false, checked
+		server, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
 		}
+		defer server.Close()
+		// A refusal never returns from guarded.Accept. Ask for the decision directly.
+		return guarded.admit(server, time.Now()), ownConnection(conn)
 	}
 	for _, state := range []support{working, unanswered} {
 		setSupport(t, state)
@@ -745,16 +739,20 @@ func TestOpenConnectionsWhoseOwnerIsUnseenAreServed(t *testing.T) {
 	works[0].Lock()
 	works[0].checked = time.Now().Add(-2 * selfTestAgain)
 	works[0].Unlock()
-	tested := make(chan bool, 4)
-	useSelfTest(t, func(bool) support { tested <- true; return working })
+	var tested atomic.Int32
+	useSelfTest(t, func(bool) support { tested.Add(1); return working })
 	if served, _ := serve(true); !served {
 		t.Fatal("not served")
 	}
 	serve(true)
-	select {
-	case <-tested:
-	case <-time.After(time.Second):
-		t.Fatal("the self-test was not made again after an unseen connection")
+	works[0].Lock()
+	done := works[0].done
+	works[0].Unlock()
+	if done != nil {
+		<-done
+	}
+	if n := tested.Load(); n != 1 {
+		t.Fatalf("after two unseen connections, the self-test ran %d times, want 1", n)
 	}
 }
 

@@ -254,11 +254,10 @@ func runTailscale(ctx context.Context, limit int, args ...string) ([]byte, error
 	if bin == "" {
 		return nil, errNoTailscale
 	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	return runProgramAs(ctx, bin, name, limit, args...)
 }
-
-// tailscaleTimeout bounds one command; tests shorten it.
-var tailscaleTimeout = 5 * time.Second
 
 func runProgram(ctx context.Context, bin string, limit int, args ...string) ([]byte, error) {
 	return runProgramAs(ctx, bin, bin, limit, args...)
@@ -268,8 +267,6 @@ func runProgram(ctx context.Context, bin string, limit int, args ...string) ([]b
 // as: a multi-call binary such as Ubuntu's snap (tailscale links to
 // /usr/bin/snap) picks its command by that name.
 func runProgramAs(ctx context.Context, bin, name string, limit int, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, tailscaleTimeout)
-	defer cancel()
 	out, errOut := &cappedBuffer{limit: limit}, &cappedBuffer{limit: 4 << 10}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Args[0] = name

@@ -3,8 +3,6 @@ package localpeer
 import (
 	"fmt"
 	"net"
-	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -12,81 +10,68 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Refusing costs a few system calls each, however many connections there
-// are: a flood of refused ones must not keep this user's own out.
+// A backlog of other users' lookups must leave a free slot usable.
 func TestRefusingAFloodDoesNotHoldUpThisUser(t *testing.T) {
 	needsKernel(t)
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Connections from 127.0.0.2 stand for another user's.
+	others := net.IPv4(127, 0, 0, 2)
+	started := make(chan struct{}, checksAtOnce)
+	release := make(chan struct{}, 1)
 	guarded := guard(ln, me(), false, func(conn net.Conn) (uint32, bool) {
 		uid, ok := PeerUID(conn)
-		if conn.RemoteAddr().(*net.TCPAddr).IP.Equal(net.IPv4(127, 0, 0, 2)) {
+		if conn.RemoteAddr().(*net.TCPAddr).IP.Equal(others) {
+			started <- struct{}{}
+			<-release
 			return uid + 1, ok
 		}
 		return uid, ok
 	})
-	accepted := make(chan net.Conn, 16)
-	var running sync.WaitGroup
-	running.Add(1)
+	defer guarded.Close()
+	defer close(release)
+	accepted := make(chan net.Conn, 1)
 	go func() {
-		defer running.Done()
-		for {
-			conn, err := guarded.Accept()
-			if err != nil {
-				return
-			}
-			accepted <- conn
-		}
+		conn, _ := guarded.Accept()
+		accepted <- conn
 	}()
-	stop := make(chan struct{})
-	// Everything this test started is over before it returns.
-	defer func() {
-		close(stop)
-		guarded.Close()
-		running.Wait()
-	}()
-	var refused atomic.Int64
-	for i := 0; i < 16; i++ {
-		running.Add(1)
-		go func() {
-			defer running.Done()
-			dialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2)}, Timeout: time.Second}
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-				}
-				if conn, err := dialer.Dial("tcp4", ln.Addr().String()); err == nil {
-					conn.Close()
-					refused.Add(1)
-				}
-			}
-		}()
-	}
-	time.Sleep(300 * time.Millisecond)
-	for i := 0; i < 5; i++ {
-		start := time.Now()
-		conn, err := net.DialTimeout("tcp4", ln.Addr().String(), 2*time.Second)
+
+	// Fill every slot, then let one refusal free a slot for our own connection.
+	dialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: others}}
+	for range checksAtOnce {
+		conn, err := dialer.Dial("tcp4", ln.Addr().String())
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer conn.Close()
+	}
+	deadlock := time.After(30 * time.Second)
+	for range checksAtOnce {
 		select {
-		case got := <-accepted:
-			got.Close()
-		case <-time.After(3 * time.Second):
-			t.Fatalf("this user's connection was not taken within 3 s during a flood (%d refused so far)", refused.Load())
-		}
-		conn.Close()
-		if waited := time.Since(start); waited > time.Second {
-			t.Fatalf("this user's connection waited %s during a flood", waited)
+		case <-started:
+		case <-deadlock:
+			t.Fatal("the lookups did not run concurrently")
 		}
 	}
-	if refused.Load() < 500 {
-		t.Logf("only %d connections were made by the flood", refused.Load())
+	mine, err := net.Dial("tcp4", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mine.Close()
+	release <- struct{}{}
+	var got net.Conn
+	select {
+	case got = <-accepted:
+	case <-deadlock:
+		t.Fatal("the refusal did not free a slot for this user's connection")
+	}
+	if got == nil {
+		t.Fatal("the listener stopped before accepting this user's connection")
+	}
+	defer got.Close()
+	if got.RemoteAddr().String() != mine.LocalAddr().String() {
+		t.Fatal("the listener accepted another user's connection")
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -745,21 +746,40 @@ func TestHostFailsClosedWhenItCannotRuleOutItsOwnTailscaleApp(t *testing.T) {
 // A failure is kept like an answer, so nobody can make the command line
 // run more than every ten seconds.
 func TestHostAsksTheTailscaleAppAtMostEveryTenSeconds(t *testing.T) {
-	addons := newFakeAddons()
-	host := tailnetHost(t, addons)
-	var runs atomic.Int32
-	host.system = &systemTailscale{present: func() bool { return true }, run: func(context.Context, int, ...string) ([]byte, error) {
-		runs.Add(1)
-		return nil, errors.New("timed out")
-	}}
-	for i := 0; i < 3; i++ {
-		if status, _ := pairViaAddon(t, host, addons); status != http.StatusForbidden {
-			t.Fatalf("attempt %d: %d", i+1, status)
+	synctest.Test(t, func(t *testing.T) {
+		addons := newFakeAddons()
+		host := &Host{addonWhois: addons.whois, ownTailnet: func() ([]string, error) { return nil, nil }}
+		host.state.Enabled, host.state.TailnetPairing = true, new(true)
+		runs := 0
+		host.system = &systemTailscale{run: func(context.Context, int, ...string) ([]byte, error) {
+			runs++
+			return nil, errors.New("timed out")
+		}}
+
+		// Keep the add-on connection in memory so only the test advances the clock.
+		client, server := net.Pipe()
+		defer client.Close()
+		defer server.Close()
+		id := randomHex(16)
+		const from = "127.0.0.1:12345"
+		addons.conns[id] = from
+		go fmt.Fprintf(client, "%s%s\n", tailnetPreamble, id)
+		conn := &loopbackConn{Conn: server}
+		attempt := func(want int) {
+			t.Helper()
+			r := systemRequest(from, "127.0.0.1:8788", nil)
+			w := httptest.NewRecorder()
+			host.ServeHTTP(w, r.WithContext(withLoopbackConn(r.Context(), conn)))
+			if w.Code != http.StatusForbidden || runs != want {
+				t.Fatalf("status %d, command ran %d times, want 403 and %d runs", w.Code, runs, want)
+			}
 		}
-	}
-	if runs.Load() != 1 {
-		t.Fatalf("the command line ran %d times", runs.Load())
-	}
+		attempt(1)
+		time.Sleep(10*time.Second - time.Nanosecond)
+		attempt(1)
+		time.Sleep(time.Nanosecond)
+		attempt(2)
+	})
 }
 
 // Only the user's own devices make the Tailscale app on this computer be

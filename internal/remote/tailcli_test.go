@@ -15,8 +15,6 @@ import (
 // A command line that exits saying no daemon runs is told apart from one
 // that times out, is killed or says anything else.
 func TestOnlyACommandThatSaysNoDaemonRunsMeansDown(t *testing.T) {
-	tailscaleTimeout = 500 * time.Millisecond
-	t.Cleanup(func() { tailscaleTimeout = 5 * time.Second })
 	dir := t.TempDir()
 	script := func(name, body string) string {
 		p := filepath.Join(dir, name)
@@ -33,7 +31,6 @@ func TestOnlyACommandThatSaysNoDaemonRunsMeansDown(t *testing.T) {
 		{"a stale socket", `echo "failed to connect to local tailscaled (no tailscaled process found): dial unix /run/tailscale/tailscaled.sock: connect: connection refused" >&2; exit 1`, true},
 		{"a daemon that does not answer", `echo "failed to connect to local tailscaled (which appears to be running as tailscaled, pid 9). Got error: connection refused" >&2; exit 1`, false},
 		{"the message on stdout only", `echo "failed to connect to local tailscaled; it doesn't appear to be running"; exit 1`, false},
-		{"a timeout", `sleep 5`, false},
 		{"killed", `echo "failed to connect to local tailscaled; it doesn't appear to be running" >&2; kill -9 $$`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -43,6 +40,14 @@ func TestOnlyACommandThatSaysNoDaemonRunsMeansDown(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a timeout", func(t *testing.T) {
+		ctx, cancel := context.WithDeadline(t.Context(), time.Time{})
+		defer cancel()
+		_, err := runProgram(ctx, script("expired", "exit 0"), 1<<10, "status")
+		if !errors.Is(err, context.DeadlineExceeded) || daemonDown(err) {
+			t.Fatalf("error %v, down %v", err, daemonDown(err))
+		}
+	})
 	if out, err := runProgram(context.Background(), script("ok", `echo '{"BackendState":"Running"}'`), 1<<10, "status"); err != nil || string(out) != "{\"BackendState\":\"Running\"}\n" {
 		t.Fatalf("a working command: %q %v", out, err)
 	}
