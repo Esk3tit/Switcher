@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,49 +14,39 @@ import (
 // The server runs 1.1.0 and its cached check says that is the newest.
 func TestUpdateInstallChecksThenConfirmsTheRunningVersion(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		checkFails   bool
-		latest       string // what a fresh check finds
-		installFails bool
-		after        string // the version running after the install
-		code         int
-		want         string
+		name   string
+		latest string // what a fresh check finds; empty if it fails
+		after  string // the version running after the install; empty if it fails
+		code   int
+		want   string
 	}{
 		{name: "restart drops POST", latest: "1.2.0", after: "v1.2.0", want: `{"current":"1.2.0","from":"1.1.0"}`},
 		{name: "newer release during install", latest: "1.2.0", after: "1.10.0", want: `{"current":"1.10.0","from":"1.1.0"}`},
 		{name: "already current", latest: "1.1.0", want: `"update_available":false`},
-		{name: "failed check", checkFails: true, code: 1, want: "could not check for updates"},
-		{name: "failed install", latest: "1.2.0", installFails: true, code: 1, want: "bad signature"},
+		{name: "failed check", code: 1, want: "could not check for updates"},
+		{name: "failed install", latest: "1.2.0", code: 1, want: "bad signature"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
-			checked, installed := false, false
-			available := tc.latest != "1.1.0"
+			current, latest := "1.1.0", "1.1.0"
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				defer mu.Unlock()
 				switch r.Method + " " + r.URL.Path {
 				case "POST /api/update/check":
-					if tc.checkFails {
+					if tc.latest == "" {
 						http.Error(w, `{"error":"could not check for updates"}`, http.StatusServiceUnavailable)
 						return
 					}
-					checked = true
+					latest = tc.latest
 				case "GET /api/update":
-					switch {
-					case !checked:
-						io.WriteString(w, `{"current":"1.1.0","latest":"v1.1.0","update_available":false}`)
-					case !installed:
-						fmt.Fprintf(w, `{"current":"1.1.0","latest":"v%s","update_available":%t}`, tc.latest, available)
-					default:
-						fmt.Fprintf(w, `{"current":%q}`, tc.after)
-					}
+					fmt.Fprintf(w, `{"current":%q,"latest":"v%s","update_available":%t}`, current, latest, current != latest)
 				case "POST /api/update":
-					if !checked || installed || !available {
+					if current != "1.1.0" || latest == "1.1.0" {
 						t.Error("unexpected install")
 					}
-					installed = true
-					if tc.installFails {
+					current = tc.after
+					if tc.after == "" {
 						http.Error(w, `{"error":"bad signature"}`, http.StatusInternalServerError)
 						return
 					}

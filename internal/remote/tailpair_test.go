@@ -756,15 +756,10 @@ func TestHostAsksTheTailscaleAppAtMostEveryTenSeconds(t *testing.T) {
 			return nil, errors.New("timed out")
 		}}
 
-		// Keep the add-on connection in memory so only the test advances the clock.
-		client, server := net.Pipe()
-		defer client.Close()
-		defer server.Close()
-		id := randomHex(16)
-		const from = "127.0.0.1:12345"
+		const id, from = "add-on", "127.0.0.1:12345"
 		addons.conns[id] = from
-		go fmt.Fprintf(client, "%s%s\n", tailnetPreamble, id)
-		conn := &loopbackConn{Conn: server}
+		conn := &loopbackConn{id: id}
+		conn.once.Do(func() {}) // the preamble is already read
 		attempt := func(want int) {
 			t.Helper()
 			r := systemRequest(from, "127.0.0.1:8788", nil)

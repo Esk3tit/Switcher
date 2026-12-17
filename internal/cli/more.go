@@ -492,19 +492,20 @@ type updateState struct {
 	Error string `json:"error,omitempty"`
 }
 
+func (c *ctx) updateState() (updateState, error) {
+	var st updateState
+	err := c.cl.call(http.MethodGet, "/api/update", nil, &st)
+	// Versions read the same everywhere: 1.53.0, not v1.53.0.
+	st.Current, st.Latest = strings.TrimPrefix(st.Current, "v"), strings.TrimPrefix(st.Latest, "v")
+	return st, err
+}
+
 func runUpdate(c *ctx, args []string) error {
 	fs := c.flags("update")
 	yes := fs.Bool("yes", false, "")
 	pos, err := c.parse(fs, args, 0, 1)
 	if err != nil {
 		return err
-	}
-	read := func() (updateState, error) {
-		var st updateState
-		err := c.cl.call(http.MethodGet, "/api/update", nil, &st)
-		// Versions read the same everywhere: 1.53.0, not v1.53.0.
-		st.Current, st.Latest = strings.TrimPrefix(st.Current, "v"), strings.TrimPrefix(st.Latest, "v")
-		return st, err
 	}
 	action := ""
 	if len(pos) == 1 {
@@ -522,12 +523,12 @@ func runUpdate(c *ctx, args []string) error {
 	default:
 		return usagef("use check or install, not %q", action)
 	}
-	st, err := read()
+	st, err := c.updateState()
 	if err != nil {
 		return err
 	}
 	if action == "install" {
-		return installUpdate(c, st, read)
+		return installUpdate(c, st)
 	}
 	human := "Switcher " + st.Current + " is the newest release."
 	switch {
@@ -544,7 +545,7 @@ func runUpdate(c *ctx, args []string) error {
 
 // installUpdate installs st.Latest if it is newer and waits for the
 // restarted server to report it.
-func installUpdate(c *ctx, st updateState, read func() (updateState, error)) error {
+func installUpdate(c *ctx, st updateState) error {
 	if st.Current == "" || st.Latest == "" {
 		return errors.New("could not determine the running and latest Switcher versions")
 	}
@@ -559,7 +560,7 @@ func installUpdate(c *ctx, st updateState, read func() (updateState, error)) err
 		return err
 	}
 	c.cl.http.Timeout = 2 * time.Second
-	version, err := waitForUpdate(st.Latest, read)
+	version, err := waitForUpdate(st.Latest, c.updateState)
 	if err != nil {
 		return err
 	}
