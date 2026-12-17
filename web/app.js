@@ -401,7 +401,9 @@ function toast(message) {
   el.className = 'toast';
   el.textContent = message;
   document.body.appendChild(el);
-  setTimeout(() => el.remove(), 4000);
+  // A longer message, such as how to get past a refused change, stays
+  // long enough to be read.
+  setTimeout(() => el.remove(), Math.min(12000, Math.max(4000, String(message).length * 60)));
 }
 
 /* ---------- rendering ---------- */
@@ -3198,6 +3200,8 @@ function cliSetupRowHTML(client) {
     not_selected: 'Switcher entry not selected in file',
     other_provider: 'Another provider selected in file',
     misconfigured: 'Switcher entry differs from this server',
+    pending: 'An interrupted change is waiting',
+    conflict: 'Switcher cannot edit this config safely',
   };
   // An older Switcher's entry has Codex ask for a login of its own.
   const outdated = codex && client.configuration?.outdated === true;
@@ -3239,12 +3243,18 @@ function cliSetupRowHTML(client) {
       detail = 'Fix the inspected config manually, then check again.';
     } else if (condition === 'missing') {
       detail = 'Configure Codex user settings for this Switcher listener.';
-    } else if (['not_selected', 'other_provider', 'misconfigured'].includes(condition)) {
+    } else if (condition === 'not_selected') {
+      detail = client.configuration.ownership === 'legacy_candidate'
+        ? 'Codex uses another provider; an older Switcher’s entry is still in the file. Removing it keeps that provider.'
+        : 'Codex uses another provider; Switcher’s entry is still in the file. Select Switcher again to use it, or restore the previous setup to take the entry out and keep that provider.';
+    } else if (condition === 'other_provider') {
+      detail = 'Codex uses another provider and Switcher is not in the file. Configure Codex only if it should use Switcher.';
+    } else if (condition === 'misconfigured') {
       detail = 'The inspected user file does not currently select this Switcher listener.';
     } else if (condition === 'pending') {
-      detail = 'An interrupted config change needs recovery. This status check did not modify the file.';
+      detail = 'A change to Codex’s config stopped partway; checking did not touch the file. Resume finishes it. If you have since chosen another provider or taken Switcher out, Resume changes nothing and says so.';
     } else if (condition === 'conflict') {
-      detail = 'This config cannot be changed safely. Inspect it manually before retrying.';
+      detail = 'Nothing was changed. If Switcher’s own lines in config.toml were edited, put them back, or remove both: the model_provider = "switcher" line and the [model_providers.switcher] table. Then check again.';
     }
     if (outdated && condition === 'misconfigured') {
       detail = client.configuration.ownership === 'legacy_candidate'

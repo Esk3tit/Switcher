@@ -366,7 +366,7 @@ func writeCodexSetupError(w http.ResponseWriter, err error) {
 	case errors.Is(err, codexcfg.ErrSelectionChanged):
 		code, message = http.StatusConflict, "Codex selects another provider, so nothing was changed; select Switcher again only if Codex should use it"
 	case errors.Is(err, codexcfg.ErrEntryRemoved):
-		code, message = http.StatusConflict, "Codex's configuration changed after an interrupted setup and no longer has Switcher in it, so nothing was changed; set Codex up again only if it should use Switcher"
+		code, message = http.StatusConflict, "Codex's configuration changed after an interrupted change and no longer has Switcher in it, so nothing was changed; set Codex up again only if it should use Switcher"
 	case errors.Is(err, codexcfg.ErrLegacyOwnershipUnknown):
 		code, message = http.StatusConflict, "Legacy Switcher setup has no recoverable previous selection"
 	case errors.Is(err, codexcfg.ErrInvalidConfig):

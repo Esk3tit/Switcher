@@ -370,6 +370,24 @@ assert.doesNotMatch(outdatedLegacy, /data-cli-action="update"/);
 assert.match(cliContext.cliSetupRowHTML({ ...codexEvidence,
   configuration: { condition: 'misconfigured', ownership: 'tracked', install_action: 'update', restore_action: 'restore' } }),
   /Switcher entry differs from this server/);
+// An interrupted change and a refused one each say what happened and the way on.
+const pendingRow = cliContext.cliSetupRowHTML({ ...codexEvidence,
+  configuration: { condition: 'pending', ownership: 'pending', pending_operation: 'reselect' } });
+assert.match(pendingRow, /An interrupted change is waiting/);
+assert.match(pendingRow, /Resume changes nothing and says so/);
+assert.match(pendingRow, /data-cli-action="reselect">Resume Codex change/);
+assert.doesNotMatch(pendingRow, /Config status unknown/);
+const conflictRow = cliContext.cliSetupRowHTML({ ...codexEvidence,
+  configuration: { condition: 'conflict', ownership: 'conflict' } });
+assert.match(conflictRow, /Switcher cannot edit this config safely/);
+assert.match(conflictRow, /remove both: the model_provider = &quot;switcher&quot; line and the \[model_providers.switcher\] table/);
+assert.doesNotMatch(conflictRow, /Config status unknown|data-cli-action="(configure|update|reselect|restore)"/);
+const movedOn = cliContext.cliSetupRowHTML({ ...codexEvidence,
+  configuration: { condition: 'not_selected', ownership: 'tracked', install_action: 'reselect', restore_action: 'restore' } });
+assert.match(movedOn, /Codex uses another provider; Switcher’s entry is still in the file/);
+assert.match(cliContext.cliSetupRowHTML({ ...codexEvidence,
+  configuration: { condition: 'other_provider', ownership: 'none', install_action: 'configure' } }),
+  /Codex uses another provider and Switcher is not in the file/);
 const informationalClient = {
   id: 'claude-code', name: 'Claude Code', capability: 'information_only',
   stage: 'protocol_validation_pending', configuration: { condition: 'not_checked' },
