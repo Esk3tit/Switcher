@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -475,13 +476,13 @@ func TestADeadConnectionDoesNotTakeTheNextOwnerOfItsPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	// A free port to connect from, twice.
-	probe, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	from := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	if runtime.GOOS == "linux" {
+		// Linux routes all of 127/8. Give each worker its own address so
+		// another test cannot take the port between the reset and the redial.
+		pid := os.Getpid()
+		from.IP = net.IPv4(127, byte(pid>>16), byte(pid>>8), byte(pid))
 	}
-	from := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: probe.Addr().(*net.TCPAddr).Port}
-	probe.Close()
 	dial := func() net.Conn {
 		dialer := net.Dialer{LocalAddr: from, Control: func(_, _ string, c syscall.RawConn) error {
 			return c.Control(func(fd uintptr) { _ = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_REUSEADDR, 1) })
@@ -493,6 +494,7 @@ func TestADeadConnectionDoesNotTakeTheNextOwnerOfItsPort(t *testing.T) {
 		return conn
 	}
 	first := dial()
+	from.Port = first.LocalAddr().(*net.TCPAddr).Port
 	fmt.Fprint(first, "POST /api/quit HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
 	time.Sleep(20 * time.Millisecond)
 	_ = first.(*net.TCPConn).SetLinger(0) // reset, not a tidy close
