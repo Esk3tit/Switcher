@@ -271,9 +271,14 @@ on`), `menu_usage_bars`,
   which provider config.toml selects, read back from the file ("Codex's
   config.toml selects \"ollama\"."). They never name a next step; the next
   step comes only from `switcher setup --json` (`install_action`,
-  `restore_action`, `pending_operation`, and the `offers:` column of the
-  plain table). After any refusal or result, tell the user the facts and
-  read the status again before running anything else. With
+  `restore_action`, `pending_operation`). After any refusal or result,
+  tell the user the facts and read the status again before running
+  anything else. With `handed_back: true` Switcher is handed back: it
+  offers no `install_action` and refuses setup and `--reselect`; Codex is
+  pointed at Switcher again only by `switcher hand-back off`, and only
+  when the user asks. A file that does not parse has no `provider_known`:
+  which provider it selects is unknown, so say that, not "no provider".
+  With
   `condition: "pending"` a change was interrupted and something of it is
   left: finish it the way it was going, by `pending_operation`:
   `restore` (an undo) with `switcher setup codex --undo --json`, `reselect`
@@ -319,8 +324,13 @@ on`), `menu_usage_bars`,
   `misconfigured`, `pending`, `conflict`, `triple_quotes`, `invalid`,
   `unreadable`), `pending_operation` (also beside `conflict`), `provider`
   (the `model_provider` config.toml selects, read back; empty when it has
-  no such line), `line` (with `triple_quotes`, where the first three quote
-  marks are), `scope`,
+  no such line), `provider_known` (true when the whole file parsed, so
+  `provider` is what it selects; absent when it did not parse and the
+  selection is unknown), `base_url` (the address in the file's
+  `[model_providers.switcher]` table, when it has one; `expected_url` is
+  this Switcher's own), `handed_back` (Switcher is handed back; nothing
+  points Codex at it), `line` (with `triple_quotes`, where the first three
+  quote marks are), `scope`,
   `expected_url`, `install_action` (`configure`, `update`, `reselect`),
   `restore_action` (`restore`, `remove_legacy`).
 

@@ -3188,12 +3188,14 @@ function lanStateText(status) {
 }
 
 // codexSelectionText says which provider Codex's config.toml selects, as
-// read back from the file; empty when the file cannot be read as TOML.
+// read back from a file that parsed, with the address in the file; empty
+// when the file did not parse and the selection is unknown.
 function codexSelectionText(config) {
-  const condition = config?.condition;
-  if (!condition || condition === 'invalid' || condition === 'unreadable') return '';
-  if (condition === 'conflict' && !config.provider) return '';
-  if (config.provider === 'switcher') return 'Codex’s config.toml selects Switcher.';
+  if (!config?.provider_known) return '';
+  if (config.provider === 'switcher') {
+    return config.base_url ? `Codex’s config.toml selects Switcher (${config.base_url}).`
+      : 'Codex’s config.toml selects Switcher, with no [model_providers.switcher] table.';
+  }
   if (config.provider) return `Codex’s config.toml selects "${config.provider}".`;
   return 'Codex’s config.toml has no model_provider line.';
 }
@@ -3280,7 +3282,10 @@ function cliSetupRowHTML(client) {
     } else if (condition === 'other_provider') {
       detail = 'Switcher is not in the file.';
     } else if (condition === 'misconfigured') {
-      detail = `Switcher’s entry in the file does not point to this Switcher (${config.expected_url}).`;
+      detail = config.base_url
+        ? `Switcher’s entry in the file points to ${config.base_url}, not to this Switcher (${config.expected_url}).`
+        : config.provider_known ? 'Switcher has no entry in the file.'
+          : `Switcher’s entry in the file does not point to this Switcher (${config.expected_url}).`;
     } else if (condition === 'pending') {
       detail = `An interrupted ${operations[config.pending_operation] || 'change'} is on record; checking did not touch the file.`;
     } else if (condition === 'conflict') {
@@ -3291,6 +3296,9 @@ function cliSetupRowHTML(client) {
     }
     if (config.ownership === 'legacy_candidate') {
       detail += ' This older Switcher entry has no recorded previous selection.';
+    }
+    if (config.handed_back) {
+      detail += ' Switcher is handed back, and while it is, it does not point Codex at itself.';
     }
     if (condition !== 'ready') {
       const selection = codexSelectionText(config);
@@ -3753,7 +3761,7 @@ async function renderSettings() {
     try {
       const result = await api(`/api/cli-setup/codex/${route}`, { method: 'POST' });
       if (route === 'test') {
-        const outcomes = {
+        const codexRouteOutcomes = {
           success: 'Switcher Codex route responded; native Codex CLI not tested',
           no_active_account: 'Route not tested: no Codex account is active',
           handed_back: 'Route not tested: Switcher has handed Codex back to OpenAI',
@@ -3763,7 +3771,7 @@ async function renderSettings() {
           selection_changed: 'Route test inconclusive: active account changed',
           timeout_or_cancelled: 'Route test timed out or was cancelled',
         };
-        toast(outcomes[result.outcome] || 'Switcher route test inconclusive; native CLI not tested');
+        toast(codexRouteOutcomes[result.outcome] || 'Switcher route test inconclusive; native CLI not tested');
       } else {
         toast(codexDoneText(route, result.codex));
       }

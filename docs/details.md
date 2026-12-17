@@ -588,9 +588,15 @@ facts only: what happened, and which provider config.toml selects, read
 back from the file afterwards (`Codex's config.toml selects "ollama".`).
 They never name a command or an action to take; what can be done next
 comes only from the status (`install_action`, `restore_action`,
-`pending_operation`, the `offers:` column of `switcher setup` and the
-buttons in Settings → CLI setup), so it is always right for the file as it
-is. A test walks every condition and asserts this.
+`pending_operation` and the buttons in Settings → CLI setup). A test walks
+every condition and asserts that no message names a command or an action.
+The selection is reported only from a file that parsed (`provider_known`;
+a file that does not parse selects nothing Switcher can know), with the
+address in the file's own `[model_providers.switcher]` table (`base_url`).
+A failure that is not one of the refusals below (ownership, a lock,
+reading or writing the file) keeps its cause in parentheses. While
+Switcher is handed back (`handed_back`), it offers and does no pointing
+Codex at itself; `switcher hand-back off` does that.
 
 | Message | What it means |
 | --- | --- |
@@ -600,6 +606,7 @@ is. A test walks every condition and asserts this.
 | Nothing was changed: Codex's config.toml changed after an interrupted change and no longer has Switcher in it. | Nothing of the interrupted change is left to finish. |
 | Nothing was changed: an older Switcher's entry in Codex's config.toml has no record of the provider selected before it. | Status `legacy_candidate`; only the older entry can be removed. |
 | Nothing was changed: Codex's config.toml is not valid TOML. | Status `invalid` (an unfinished multiline string too). |
+| Nothing was changed: Switcher is handed back, and while it is, it does not point Codex at itself. | Status `handed_back`. |
 
 Each message ends with the selection read back from the file, when the
 file can be read, and "Check Codex status for what Switcher can do." A
