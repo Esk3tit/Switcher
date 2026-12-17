@@ -101,3 +101,10 @@ func (r *record) decode(raw []byte) bool {
 	// appear without its digest. The reverse is never written.
 	return (r.Phase == "handing_back" || r.Phase == "handed_back") && (r.CodexLoginDigest == "" || r.CodexLogin != "")
 }
+
+func (r *record) hasCodexClaim() bool { return r.CodexConfig != "" || r.CodexLogin != "" }
+
+// Evidence belongs to the original write. A restart cannot supply it.
+func codexProven(r *record) bool {
+	return !r.hasCodexClaim() || r.CodexPath != "" && (r.CodexLogin == "" || r.CodexLoginDigest != "")
+}

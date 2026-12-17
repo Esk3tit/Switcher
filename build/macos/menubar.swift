@@ -353,6 +353,7 @@ struct AppState: Codable, Equatable {
     var remote: RemoteInfo? = nil
     var handed_back: Bool? = nil
     var handback_damaged: Bool? = nil
+    var handback_unverified: Bool? = nil
     // false hides Antigravity's Claude and GPT windows ("C/G ...").
     var antigravity_other_models: Bool? = nil
 
@@ -360,6 +361,7 @@ struct AppState: Codable, Equatable {
         AppState(accounts: accounts, order: order, hidden: hidden, version: version,
             update: info, menu_usage_bars: menu_usage_bars, reset_notifications: reset_notifications, awake: awake,
             remote: remote, handed_back: handed_back, handback_damaged: handback_damaged,
+            handback_unverified: handback_unverified,
             antigravity_other_models: antigravity_other_models)
     }
 
@@ -378,6 +380,7 @@ struct AppState: Codable, Equatable {
         return AppState(accounts: shown, order: order, hidden: hidden, version: version,
             update: update, menu_usage_bars: menu_usage_bars, reset_notifications: reset_notifications, awake: awake,
             remote: remote, handed_back: handed_back, handback_damaged: handback_damaged,
+            handback_unverified: handback_unverified,
             antigravity_other_models: antigravity_other_models)
     }
 
@@ -385,6 +388,7 @@ struct AppState: Codable, Equatable {
         AppState(accounts: accounts, order: order, hidden: hidden, version: version,
             update: update, menu_usage_bars: menu_usage_bars, reset_notifications: reset_notifications, awake: state,
             remote: remote, handed_back: handed_back, handback_damaged: handback_damaged,
+            handback_unverified: handback_unverified,
             antigravity_other_models: antigravity_other_models)
     }
 
@@ -968,7 +972,7 @@ struct AccountActivationResponse: Decodable {
 // handBackConfirmation asks before the hand-back switch changes how this
 // Mac's tools are routed, either way. Only this Mac's Switcher changes; a
 // paired host is named so nobody takes it for the host's switch.
-func handBackConfirmation(on: Bool, host: String?, damaged: Bool = false) -> NSAlert {
+func handBackConfirmation(on: Bool, host: String?, damaged: Bool = false, unverified: Bool = false) -> NSAlert {
     let alert = NSAlert()
     let only = "Only this Mac's Switcher changes" + (host.map { "; \($0)'s Switcher stays as it is" } ?? "") + "."
     if on {
@@ -976,6 +980,9 @@ func handBackConfirmation(on: Bool, host: String?, damaged: Bool = false) -> NSA
         alert.informativeText = only + " Switcher removes its entry from Codex's config.toml and restores Claude Desktop's settings. This Mac stops sharing"
             + (host.map { " and stops using \($0)'s accounts" } ?? "")
             + ". Switcher then routes nothing and uses none of its accounts until you set it up again."
+    } else if unverified {
+        alert.messageText = "Clear the unverified hand-back record?"
+        alert.informativeText = only + " Switcher could not verify the recorded Codex changes. Clearing the record resumes account use. Codex may still hold a Switcher account's login."
     } else if damaged {
         alert.messageText = "Clear the unreadable hand-back record?"
         alert.informativeText = only + " Switcher will use its accounts again without reconnecting Codex. Codex may still hold a Switcher account's login."
@@ -984,7 +991,7 @@ func handBackConfirmation(on: Bool, host: String?, damaged: Bool = false) -> NSA
         alert.informativeText = only + " Switcher puts its entry back in Codex's config.toml if it was in use before hand-back. It reconnects Claude Desktop if previously connected and uses its accounts again. Restart Claude Desktop afterwards."
     }
     alert.addButton(withTitle: "Cancel")
-    alert.addButton(withTitle: on ? "Hand back" : damaged ? "Clear record" : "Set up again")
+    alert.addButton(withTitle: on ? "Hand back" : (damaged || unverified) ? "Clear record" : "Set up again")
     alert.buttons[0].keyEquivalent = "\r"
     alert.buttons[1].keyEquivalent = ""
     return alert
@@ -1800,12 +1807,12 @@ struct MenuRuntime {
         return hostUpdateConfirmation(host: host, release: release).runModal() == .alertSecondButtonReturn
         #endif
     }
-    var confirmHandBack: (_ on: Bool, _ host: String?, _ damaged: Bool) -> Bool = { on, host, damaged in
+    var confirmHandBack: (_ on: Bool, _ host: String?, _ damaged: Bool, _ unverified: Bool) -> Bool = { on, host, damaged, unverified in
         #if SWITCHER_LAYOUT_TEST
         return true
         #else
         NSApp.activate(ignoringOtherApps: true)
-        return handBackConfirmation(on: on, host: host, damaged: damaged).runModal() == .alertSecondButtonReturn
+        return handBackConfirmation(on: on, host: host, damaged: damaged, unverified: unverified).runModal() == .alertSecondButtonReturn
         #endif
     }
     var terminateApplication: () -> Void = {
@@ -2166,6 +2173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
               previous.awake == state.awake,
               previous.remote == state.remote, previous.handed_back == state.handed_back,
               previous.handback_damaged == state.handback_damaged,
+              previous.handback_unverified == state.handback_unverified,
               palette.dark == Palette.current().dark else { rebuildMenu(); return }
         let oldProviders = Set(previous.accounts.map(\.provider))
         let newProviders = Set(state.accounts.map(\.provider))
@@ -4180,7 +4188,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     func toggleHandBack() {
         let on = cachedState?.handed_back != true
         menu.cancelTracking()
-        guard runtime.confirmHandBack(on, cachedState?.pairedHost, cachedState?.handback_damaged == true) else { rebuildMenu(); return }
+        guard runtime.confirmHandBack(on, cachedState?.pairedHost, cachedState?.handback_damaged == true,
+                                      cachedState?.handback_unverified == true) else { rebuildMenu(); return }
         menuActionMessage = on ? "Handing your tools back…" : "Setting Switcher up again…"
         rebuildMenu()
         post(path: "api/handback", body: ["enabled": on]) { [weak self] result in

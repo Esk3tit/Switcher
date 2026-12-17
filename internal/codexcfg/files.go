@@ -137,7 +137,7 @@ func (f *configFiles) checkFile(fd int, private bool) error {
 }
 
 func (f *configFiles) read(name string, private bool) ([]byte, bool, error) {
-	fd, err := unix.Openat(f.dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := unix.Openat(f.dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
 		return nil, false, nil
 	}

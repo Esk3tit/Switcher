@@ -47,12 +47,12 @@ export function remoteBannerHTML(remote, platform, ownAccounts = 0) {
 }
 
 // handbackBannerHTML stays on the Accounts tab while the tools are handed back.
-export function handbackBannerHTML(handedBack, damaged = false) {
+export function handbackBannerHTML(handedBack, damaged = false, unverified = false) {
   if (!handedBack) return '';
   return `
     <div class="remote-banner handback">
       <span class="remote-banner-dot" aria-hidden="true"></span>
-      <span>${damaged ? 'The hand-back record could not be read. Switcher uses none of its accounts.' : 'Your tools are handed back to their providers. Switcher uses none of its accounts until you set it up again.'}</span>
+      <span>${damaged ? 'The hand-back record could not be read. Switcher uses none of its accounts.' : unverified ? 'Switcher could not verify the recorded Codex changes. Accounts are stopped.' : 'Your tools are handed back to their providers. Switcher uses none of its accounts until you set it up again.'}</span>
       <button type="button" data-handback="off">Set up again</button>
     </div>`;
 }
@@ -65,15 +65,19 @@ export function stepsHTML(steps) {
   if (!steps?.length) return '';
   return `<ul class="handback-steps">${steps.map(s => `<li class="is-${escape(s.outcome)}">
       <span class="handback-mark" aria-hidden="true">${STEP_MARKS[s.outcome] || '·'}</span>
-      <span><strong>${escape(TOOL_NAMES[s.tool] || s.tool)}</strong> ${escape(s.message)}</span>
+      <span><strong>${escape(TOOL_NAMES[s.tool] || s.tool)}</strong> ${escape(s.message)}${(s.offers || []).map(o => `<br><code>${escape(o.command)}</code>`).join('')}</span>
     </li>`).join('')}</ul>`;
 }
 
 // handbackQuestion is what each direction of the switch asks. Either way it
 // changes how this computer's tools are routed, and only this computer's:
 // a paired host's Switcher stays as it is. The dialog escapes the text.
-export function handbackQuestion(on, { machine = 'Mac', host = '', damaged = false } = {}) {
+export function handbackQuestion(on, { machine = 'Mac', host = '', damaged = false, unverified = false } = {}) {
   const only = `Only this ${machine}'s Switcher changes${host ? `; ${host}'s Switcher stays as it is` : ''}.`;
+  if (!on && unverified) {
+    return { title: 'Clear the unverified hand-back record?', confirmLabel: 'Clear record', danger: true,
+      message: `${only} Switcher could not verify the recorded Codex changes. Clearing the record resumes account use. Codex may still hold a Switcher account’s login.` };
+  }
   if (!on && damaged) {
     return { title: 'Clear the unreadable hand-back record?', confirmLabel: 'Clear record', danger: true,
       message: `${only} Switcher will use its accounts again without reconnecting Codex. Codex may still hold a Switcher account’s login.` };
@@ -105,6 +109,7 @@ export function createHandback({ api, confirm = async () => true, toast = () => 
     const { machine, host } = scope();
     const sub = status?.damaged
       ? 'The hand-back record could not be read. Switcher uses none of its accounts. Turning hand-back off clears the record without reconnecting Codex.'
+      : status?.unverified ? 'Switcher could not verify the recorded Codex changes. Accounts are stopped. Codex may still hold a Switcher account’s login.'
       : on ? 'Switcher uses none of its accounts. Nothing is routed, refreshed or switched.'
       : 'Before you remove Switcher: hand back your tools. This removes Switcher’s entry from Codex’s config.toml. Turning this off sets everything up again.';
     const only = `Only this ${machine}'s Switcher changes${host ? `; ${escape(host)}'s Switcher stays as it is` : ''}.`;
@@ -136,7 +141,7 @@ export function createHandback({ api, confirm = async () => true, toast = () => 
     let submitted = false;
     try {
       if (!on) status = await api('/api/handback');
-      if (!await confirm(handbackQuestion(on, { ...scope(), damaged: status?.damaged }))) return false;
+      if (!await confirm(handbackQuestion(on, { ...scope(), damaged: status?.damaged, unverified: status?.unverified }))) return false;
       submitted = true;
       render();
       const answer = await post({ enabled: on });

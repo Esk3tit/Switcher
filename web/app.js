@@ -1372,7 +1372,7 @@ function agentSkillHTML(skill) {
 // are handed back to their providers.
 function remoteBannerHTML() {
   // Handed back, this computer uses no host: the hand-back banner says so.
-  return handbackBannerHTML(data.handed_back, data.handback_damaged) + (data.handed_back ? '' : hostBannerHTML(data.remote, data.platform, (data.accounts || []).length));
+  return handbackBannerHTML(data.handed_back, data.handback_damaged, data.handback_unverified) + (data.handed_back ? '' : hostBannerHTML(data.remote, data.platform, (data.accounts || []).length));
 }
 
 function antigravityLocalEmptyHTML(agLocal, oauthCount = 0) {

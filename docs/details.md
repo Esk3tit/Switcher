@@ -316,14 +316,15 @@ required; OpenCode Go uses its own API key.
   poll, banked reset or Claude Code switch, because a refresh token rotated by two owners signs one of
   them out. Switcher checkpoints each change in
   `~/.switcher/handback.json`. An interrupted hand-back can finish without
-  reconnecting Codex. On failure Switcher first takes back any login it
+  reconnecting Codex when Switcher can verify the recorded changes. On failure Switcher first takes back any login it
   gave Codex, adopting refreshed tokens, then rolls back the other tools.
   A failed rollback keeps accounts stopped. On rollback or reversal the
   record must be cleared before accounts resume. Codex reconnects last.
   If that fails, hand-back is off and the result shows any setup offers.
   An unreadable or invalid record keeps accounts stopped until explicit
   `switcher hand-back off` clears it. This cannot reconnect Codex or
-  recover a login from the damaged record.
+  recover a login from the damaged record. An unverified record also
+  blocks retry. Before clearing it, review the [Codex recovery rules](#codex-recovery).
 - **Linux**: the same server, dashboard, sharing and command line, with a tray
   icon instead of the menu bar app, `systemd-inhibit` for keep awake and a
   systemd user service for Start at login. See [Linux](linux.md).
@@ -671,35 +672,67 @@ names both files and edits neither. The CLI uses a guarded hand-back route
 as well. A 1.1.0 server lacks both routes. An older CLI or dashboard may
 still reconnect Codex during hand-back.
 
-Hand-back records the resolved `codex_path`. The CLI also checks its own
-profile after hand-back on. Other profiles can still select Switcher.
-Reversal and retry compare the recorded path exactly with the server's
-resolved profile. Switcher never follows a replacement link from the
-record to a new profile. A mismatch refuses the entire operation and
-names both paths, even if either directory is missing. If the paths match
-and the directory is missing, reversal finishes without creating it.
-A user who never ran Codex can turn hand-back off normally. If the record
-lists a Codex entry or login, Switcher skips Codex and warns that it may
-still hold a Switcher account's login. A 1.1.0 record has no path, so
-reversal uses the current server profile.
+### Codex recovery
 
-Switcher records the intended account before creating Codex's login.
-Only a successful write supplies the digest needed to take that login
-back. If another login appears first, rollback leaves it alone. After
-an interruption without a recorded digest, reversal leaves the login
-alone and reports the risk.
+Hand-back records the resolved `codex_path`. After hand-back on, the CLI
+also checks its own profile. Other profiles can still select Switcher.
+Turning hand-back off resumes account use and reconnects recorded tools.
+It never removes Switcher's Codex entry. For a local removal use
+`CODEX_HOME=/path/to/profile switcher uninstall`.
 
-If you moved the folder or put it behind a symlink, restore the original
-directory at its recorded path before reversing hand-back. To disconnect
-the old profile separately, run `codex logout` in that profile and
-`CODEX_HOME=/path/to/old-profile switcher uninstall`. These commands do
-not clear the hand-back record or override ownership checks. If you
-changed login storage to `auto`, log out in that profile before reversal.
-[Codex 0.178 attempts to revoke the token](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/login/src/auth/revoke.rs).
-If revocation succeeds, sign that Switcher account in again. Moving an
-installed profile behind a symlink changes the ownership path. Move it
-back before removing. A local removal racing hand-back can be reversed
-by a later `hand-back off`. Offline removal covers Codex only.
+A Codex change is verified when the record names the profile and, for a
+login, includes the digest of the file Switcher wrote. A record with no
+Codex changes needs neither. Switcher derives `unverified` from the saved
+fields. It keeps accounts stopped and refuses `hand-back on` until the
+user explicitly clears the record with `switcher hand-back off`. A retry
+also stops if the claimed directory is missing or login storage changed
+to `keyring` or `auto`.
+
+- A 1.1.0 record has no profile path. Reversal leaves every Codex
+  configuration and login untouched. It warns about a recorded login.
+  For a recorded entry it reports the current selection or the available
+  setup command, or explains why setup is unavailable.
+- A recorded path must match the server's resolved profile exactly.
+  Switcher refuses a mismatch even if either directory is missing. A
+  symlink already present when the profile was resolved is fine. If the
+  resolved directory or an ancestor was replaced by a symlink, restore
+  the original before reversing hand-back. A different directory renamed
+  into the same path passes this check.
+- A missing directory at the same path allows reversal without creating
+  it. If the record lists an entry or login, Switcher skips Codex and
+  warns. Reconnecting a recorded entry replaces any provider chosen in
+  Codex during hand-back.
+- For a verified file login, Switcher takes back the login and adopts
+  refreshed credentials. Signing in again with the same account counts
+  as a refresh. With a recorded entry, Codex reconnects through Switcher.
+  Without one, Codex is left signed out. Use `codex login` to sign in
+  after Switcher confirms the previous login was removed.
+- A different account's login stays in place. When a write was interrupted
+  before the digest was saved, Switcher never adopts credentials. With
+  the recorded path it removes a file only for an existing account with
+  the exact stored refresh token and no API key. An absent file needs no
+  cleanup. If a verified takeover fails during adoption or removal,
+  Switcher stays handed back so the operation can be retried.
+- Login files that cannot be verified, including unreadable files, a
+  deleted Switcher account and storage changed to `keyring` or `auto`,
+  are left alone with a warning. The login and configuration are read
+  through a pinned directory descriptor. A failed write whose cleanup
+  cannot be confirmed leaves the claim on record.
+
+**When Codex may still hold Switcher's login**, first identify the original
+Codex folder and confirm the login came from Switcher. Quit Codex and
+delete `auth.json` in that folder. Do not use `codex logout` or
+`codex login` to clear it. In Codex 0.178 both
+[clearing a login before signing in](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/cli/src/login.rs#L128-L159)
+and [logging out](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/login/src/auth/manager.rs#L3844-L3882)
+attempt revocation. The account may then need signing in to Switcher
+again. If Codex already refreshed that login, sign in to Switcher again
+either way.
+
+Moving a connected folder behind a symlink changes its ownership path.
+Move it back before removing the entry. A local removal racing hand-back
+can be reversed by a later `hand-back off`. Offline removal covers Codex
+only.
 
 ## Switching rules, precisely
 

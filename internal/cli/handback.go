@@ -26,7 +26,7 @@ Switcher. The changes apply to this computer.
 
   switcher hand-back           show whether the tools are handed back
   switcher hand-back on --yes  hand them back
-  switcher hand-back off       set Switcher up again, as it was before
+  switcher hand-back off       resume accounts and reverse verified changes
 
 Hand-back checks the running server's Codex profile. For another profile:
   CODEX_HOME=/path/to/profile switcher uninstall
@@ -69,6 +69,8 @@ func runHandBack(c *ctx, args []string) error {
 		switch {
 		case st.Damaged:
 			human = "The hand-back record could not be read. Switcher does not use its accounts."
+		case st.Unverified:
+			human = "Switcher could not verify the recorded Codex changes. Accounts are stopped. Codex may still hold a Switcher account's login. switcher hand-back off clears the record."
 		case st.Incomplete:
 			human = "Handing back stopped halfway. Switcher does not use its accounts."
 		case st.HandedBack:
@@ -123,10 +125,18 @@ func runHandBack(c *ctx, args []string) error {
 	if file := answer.Handback.CodexPath; file != "" {
 		fmt.Fprintln(&b, "config.toml:", file)
 	}
+	if answer.Notice != "" {
+		fmt.Fprintln(&b, "!", answer.Notice)
+	}
 	for _, step := range answer.Handback.Steps {
+		// Menus receive the same warnings and offers in one notice. Avoid
+		// repeating a step that the notice already displayed.
+		if answer.Notice != "" && strings.Contains(answer.Notice, step.Message) {
+			continue
+		}
 		mark := map[string]string{"done": "✓", "unchanged": "·", "skipped": "–", "failed": "✗", "warning": "!"}[step.Outcome]
 		fmt.Fprintf(&b, "%s %s: %s\n", orDefault(mark, "·"), step.Tool, step.Message)
-		if offers := offerText(step.Offers); offers != "" {
+		if offers := offerText(step.Offers); offers != "" && answer.Notice == "" {
 			fmt.Fprintln(&b, offers)
 		}
 	}

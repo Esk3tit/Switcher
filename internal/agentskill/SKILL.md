@@ -300,18 +300,31 @@ on`), `menu_usage_bars`,
   Report `handback.codex_path` and check `caller_codex.config_path` and
   `still_selects_switcher` after hand-back on. An `error` there means
   the caller profile could not be checked. Other profiles may still
-  select Switcher. Only Codex removal works offline. If `damaged` is
-  true, accounts stay stopped until explicit off, which clears the record
-  without reconnecting Codex. `switcher status --json` also reports
-  `handback_damaged`. Report the login risk before clearing, and any
-  `notice` even on success. A refused reversal with `handback.handed_back`
-  true leaves accounts stopped. Report both paths on a mismatch, including
-  a redirected symlink or a missing directory. If the paths match,
-  a missing directory allows reversal without creating it. Report the
-  login warning if the record lists a Codex entry or login. An interrupted
-  write without a recorded digest leaves Codex's login alone. Report that
-  warning too. If reconnection alone fails, hand-back
-  is off. Read the failed step's `offers` and reconnect only on request.
+  select Switcher. Only Codex removal works offline.
+  Read `switcher hand-back --json` first. If `damaged` or `unverified`
+  is true, accounts remain stopped and retry is blocked. The local flags
+  on `switcher status --json` are `handback_damaged` and
+  `handback_unverified`, including when paired. Before explicit off,
+  warn the user that Codex may still hold a Switcher account's login.
+  Off needs no `--yes`. It clears a damaged record without reconnecting.
+  An unverified record lacks a path for a Codex change or a login digest.
+  With no path (1.1.0), off leaves Codex's configuration and login alone.
+  With a path but no digest, off can remove a file only for an existing
+  account with the exact stored refresh token and no API key. It never
+  adopts a login without a digest. A mismatched recorded path blocks off.
+  Report both paths. A missing directory at the same path is skipped.
+  A verified login for the same account is taken back even if the user
+  signed in again. A recorded entry reconnects Codex and replaces a
+  later provider choice. Without an entry Codex stays signed out.
+  Report the entire `notice` even on success, including the setup offer.
+  If Codex may still hold Switcher's login, explain that the user should
+  first confirm it is Switcher's, quit Codex and delete `auth.json` in
+  that Codex folder. Never use `codex logout` or `codex login` to clear
+  it. Both attempt revocation and may require signing in to Switcher
+  again. If Codex already refreshed the login, sign in to Switcher again
+  either way. A refusal with `handback.handed_back` true leaves accounts
+  stopped. If reconnection alone fails, hand-back is off. Read the failed
+  step's `offers` and reconnect only on request.
   In `pending`, `pending_operation` says what was interrupted. Never infer
   an action from it. Follow only the matching offer. If a command says
   "does not select Switcher" or "no longer has Switcher in it", the user

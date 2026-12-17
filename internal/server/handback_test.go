@@ -161,3 +161,31 @@ func TestHandbackDamagedMenuAndResult(t *testing.T) {
 		t.Errorf("missing result warning: %d %v", w.Code, err)
 	}
 }
+
+func TestLegacyHandbackStateAndCombinedNotice(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(codexTempDir(t), "config.toml")
+	if err := os.WriteFile(filepath.Join(dir, "handback.json"), []byte(`{"phase":"handed_back","codex_config":"tracked","codex_login":"codex-1"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	api := &API{CodexConfigPath: path, Handback: handback.New(dir, handback.Deps{Codex: handback.CodexFiles(path, 8787, nil)})}
+	state := api.LocalStateFields(httptest.NewRequest("GET", "/api/state", nil))
+	if state["handback_unverified"] != true || state["handback_damaged"] != false || state["handed_back"] != true {
+		t.Error("missing unverified state")
+	}
+	mux := http.NewServeMux()
+	api.Register(mux)
+	w := phoneRequest(mux, "GET", "/api/handback", "127.0.0.1:5000", nil)
+	var status struct{ Unverified bool }
+	if json.Unmarshal(w.Body.Bytes(), &status) != nil || !status.Unverified {
+		t.Error("unverified flag missing from status")
+	}
+	w = phoneRequest(mux, "POST", "/api/handback", "127.0.0.1:5000", map[string]bool{"enabled": false})
+	var result struct {
+		Notice   string
+		Handback handback.Status
+	}
+	if json.Unmarshal(w.Body.Bytes(), &result) != nil || w.Code != 200 || result.Handback.HandedBack || !strings.Contains(result.Notice, "may still hold") || !strings.Contains(result.Notice, "not reconnected") || !strings.Contains(result.Notice, "switcher setup codex") {
+		t.Error("missing combined notice")
+	}
+}

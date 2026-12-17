@@ -162,3 +162,21 @@ test('a failed status check cannot authorize clearing an unknown record', async 
   assert.equal(posts, 0);
   assert.deepEqual(notes, ['Offline']);
 });
+
+test('unverified hand-back warns before clearing and shows both Codex notices', async () => {
+  const notice = "Codex may still hold a Switcher account's login. Codex was not reconnected. Available command: switcher setup codex";
+  for (const settings of [false, true]) {
+    let question, result;
+    const card = createHandback({
+      api: async (_, options) => options ? { handback: { handed_back: false }, notice } : { handed_back: true, unverified: true },
+      confirm: q => { question = q; return true; },
+      report: (_, text) => { result = text; },
+    });
+    if (settings) await card.load();
+    await card.set(false);
+    assert.equal(question.confirmLabel, 'Clear record');
+    assert.match(question.message, /may still hold/);
+    assert.doesNotMatch(question.message, /puts its entry back/);
+    assert.equal(result, notice);
+  }
+});

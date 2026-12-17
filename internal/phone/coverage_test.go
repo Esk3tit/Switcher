@@ -105,6 +105,7 @@ var stateKeysNotOnPhone = map[string]string{
 	"desktop_relay":           "Claude Desktop's routing on the computer",
 	"hub_url":                 "T3 Code's hub address, a setting of the computer",
 	"update":                  "updating Switcher happens on the computer; the session says the version",
+	"handback_unverified":     "hand-back recovery belongs to this computer",
 	"handback_damaged":        "hand-back recovery belongs to this computer",
 	"handed_back":             "handing the tools back is set up on the computer",
 	"platform":                "the session says the platform",

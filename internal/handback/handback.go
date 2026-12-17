@@ -111,6 +111,7 @@ type Status struct {
 	Since      time.Time `json:"since,omitempty"`
 	CodexPath  string    `json:"codex_path,omitempty"`
 	Damaged    bool      `json:"damaged,omitempty"`
+	Unverified bool      `json:"unverified,omitempty"`
 	// Handing back again finishes an incomplete transition.
 	Incomplete bool   `json:"incomplete,omitempty"`
 	AlreadyOff bool   `json:"already_off,omitempty"`
@@ -318,6 +319,7 @@ func (m *Manager) Status() Status {
 	if m.rec != nil {
 		s.HandedBack, s.Since, s.Incomplete = true, m.rec.Since, m.rec.Phase == "handing_back"
 		s.Damaged = m.rec.Phase == "damaged"
+		s.Unverified = !codexProven(m.rec)
 		s.CodexPath = m.rec.CodexPath
 	}
 	return s
@@ -338,7 +340,7 @@ func (m *Manager) save(rec *record) error {
 	return os.Rename(tmp, m.path)
 }
 
-const loginWarning = "Codex may still hold a Switcher account's login."
+const loginWarning = "Codex may still hold a Switcher account's login. If that login came from Switcher, quit Codex and delete auth.json in that Codex folder. Avoid codex logout and codex login to clear it. Both attempt to revoke the login and may require signing in to Switcher again. If Codex already refreshed it, sign in to that Switcher account again either way."
 
 // The server keeps its resolved path until it restarts. Check ancestors
 // too, since Lstat of just the leaf would follow a replaced parent.
@@ -362,40 +364,33 @@ func checkProfileDirectory(dir string) error {
 	}
 }
 
-// A checkpoint records the physical path used at hand-back. Resolving it
-// again could follow a replacement symlink into someone else's profile.
+// Never resolve the recorded path again. A replacement link could
+// redirect both sides of the comparison to a different profile.
 func (m *Manager) checkProfile(rec *record) (string, error) {
 	current, err := "", codexcfg.ErrNoProfile
 	if m.deps.Codex != nil {
 		current, err = m.deps.Codex.Profile()
 	}
-	if rec.CodexPath != "" {
-		if err != nil {
-			return "", fmt.Errorf("Switcher stays handed back. The record names %q. Codex was not checked: %w", rec.CodexPath, err)
-		}
-		if current != rec.CodexPath {
-			return "", fmt.Errorf("Switcher stays handed back. The record names %q and this Switcher manages %q.", rec.CodexPath, current)
-		}
-		err := checkProfileDirectory(filepath.Dir(current))
-		if errors.Is(err, os.ErrNotExist) {
-			if rec.CodexConfig == "" && rec.CodexLogin == "" {
-				return "", nil
-			}
-			return "The recorded Codex directory is gone. Codex was skipped. " + loginWarning, nil
-		}
-		if err != nil {
-			return "", fmt.Errorf("Switcher stays handed back. Could not check the recorded profile %q: %w", current, err)
-		}
-		return "", nil
-	}
-	// A new hand-back, or a 1.1.0 record without a profile.
 	if err != nil {
-		if rec.CodexConfig != "" || rec.CodexLogin != "" {
-			return "", fmt.Errorf("Switcher stays handed back. Codex was not checked: %w", err)
+		if rec.CodexPath != "" {
+			return "", fmt.Errorf("Switcher stays handed back. The record names %q. Codex was not checked: %w", rec.CodexPath, err)
 		}
 		return "Codex was not checked: " + err.Error(), nil
 	}
-	rec.CodexPath = current
+	if rec.CodexPath != "" && current != rec.CodexPath {
+		return "", fmt.Errorf("Switcher stays handed back. The record names %q and this Switcher manages %q.", rec.CodexPath, current)
+	}
+	if err := checkProfileDirectory(filepath.Dir(current)); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("Could not check the Codex profile %q: %w", current, err)
+		}
+		if rec.hasCodexClaim() {
+			return "The recorded Codex directory is gone. Codex was skipped. " + loginWarning, nil
+		}
+	}
+	if !rec.hasCodexClaim() {
+		rec.CodexPath = current
+	}
 	return "", nil
 }
 
@@ -438,32 +433,14 @@ func (t *transition) finish() Status {
 	return t.Status()
 }
 
-// reclaim takes back the login the record says Codex was given, if any.
-func (t *transition) reclaim() (took, adopted bool, err error) {
-	if t.skip != "" || t.rec.CodexLogin == "" {
-		return false, false, nil
-	}
-	// The first checkpoint records intent. Only a successful exclusive
-	// write supplies a digest. A competing Codex login can use the same
-	// account, so matching the account alone cannot authorize reclaim.
-	if t.rec.CodexLoginDigest == "" {
-		t.rec.CodexLogin = ""
-		return false, false, nil
-	}
-	if t.deps.Accounts == nil || t.deps.Codex == nil {
-		return false, false, errors.New("the recorded login could not be checked")
-	}
-	took, adopted, err = t.takeBackCodexLogin(t.rec.CodexLogin, t.rec.CodexLoginDigest)
-	if err == nil {
-		t.rec.CodexLogin, t.rec.CodexLoginDigest = "", ""
-	}
-	return took, adopted, err
-}
-
 // reconnect points Codex at Switcher again if it was before. Its step
 // replaces the one a rolled-back removal left.
 func (t *transition) reconnect() error {
 	if t.skip != "" || t.rec.CodexConfig == "" {
+		return nil
+	}
+	if t.rec.CodexPath == "" {
+		t.reportLegacyEntry()
 		return nil
 	}
 	err := t.deps.Codex.Install()
@@ -504,7 +481,7 @@ func (t *transition) turnOff(tool string, recorded *bool, off, on func() error, 
 func (t *transition) rollback(tool string, cause error) (Status, error) {
 	t.apply(true)
 	t.note(tool, "failed", cause.Error())
-	_, _, err := t.reclaim()
+	err := t.reclaim()
 	if err == nil {
 		for _, on := range slices.Backward(t.undo) {
 			err = errors.Join(err, on())
@@ -534,20 +511,41 @@ func (m *Manager) HandBack(ctx context.Context) (Status, error) {
 	defer m.endTransition()
 	t := &transition{Manager: m, rec: record{Phase: "handing_back", Since: m.deps.Now().UTC()}}
 	if prev := m.current(); prev != nil {
+		if !codexProven(prev) {
+			return m.Status(), errors.New("Switcher could not verify the recorded Codex changes. Switcher stays handed back. hand-back off clears the record.")
+		}
 		switch prev.Phase {
 		case "damaged":
 			return m.Status(), errors.New("The hand-back record could not be read. Switcher stays handed back.")
 		case "handed_back":
+			// A repeated on must not report success for a login that moved
+			// to the keyring. Do not reclaim a completed hand-back.
+			if prev.CodexLogin != "" {
+				rec := *prev
+				if _, err := m.checkProfile(&rec); err != nil {
+					return m.Status(), err
+				}
+				login, err := m.deps.Codex.ReadLogin()
+				if err != nil || login.Store != "file" {
+					return m.Status(), errors.New("Switcher cannot verify the recorded file login. Switcher stays handed back. hand-back off clears the record.")
+				}
+			}
 			return m.Status(), nil
 		}
 		t.rec = *prev
+		if !prev.hasCodexClaim() {
+			t.rec.CodexPath = ""
+		}
 	}
 	var err error
 	if t.skip, err = m.checkProfile(&t.rec); err != nil {
 		return m.Status(), err
 	}
-	if _, _, err := t.reclaim(); err != nil {
-		return m.Status(), fmt.Errorf("could not take back the Codex login: %w", err)
+	if t.skip != "" && t.rec.hasCodexClaim() {
+		return m.Status(), errors.New("The recorded Codex directory is missing. Switcher stays handed back. hand-back off clears the record.")
+	}
+	if err := t.reclaim(); err != nil {
+		return m.Status(), fmt.Errorf("Could not take back the Codex login: %w. Switcher stays handed back. Use switcher hand-back off to reverse hand-back.", err)
 	}
 	if err := t.checkpoint(); err != nil {
 		return m.Status(), err
@@ -720,6 +718,7 @@ func (t *transition) handBackCodex(ctx context.Context) error {
 	}
 	t.rec.CodexLogin = account.ID
 	if err := t.checkpoint(); err != nil {
+		t.rec.CodexLogin = ""
 		return err
 	}
 	written, err := c.WriteLogin(codexcfg.AuthTokens{IDToken: account.Token.IDToken, AccessToken: account.Token.AccessToken,
@@ -730,6 +729,9 @@ func (t *transition) handBackCodex(ctx context.Context) error {
 		return nil
 	}
 	if err != nil {
+		if !errors.Is(err, codexcfg.ErrLoginWriteUncertain) {
+			t.rec.CodexLogin = ""
+		}
 		return fmt.Errorf("could not give Codex a login: %w", err)
 	}
 	t.rec.CodexLoginDigest = written
@@ -789,32 +791,17 @@ func (m *Manager) SetUp(ctx context.Context) (Status, error) {
 		t.note("switcher", "warning", "The hand-back record could not be read and was cleared. Codex was not reconnected. "+loginWarning)
 		return t.finish(), nil
 	}
-	var err error
-	if t.skip, err = m.checkProfile(&t.rec); err != nil {
-		return m.Status(), err
+	if t.rec.CodexPath != "" {
+		var err error
+		if t.skip, err = m.checkProfile(&t.rec); err != nil {
+			return m.Status(), err
+		}
 	}
 	if t.skip != "" {
 		t.note("codex", "skipped", t.skip)
-	} else if t.rec.CodexLogin != "" && t.rec.CodexLoginDigest == "" {
-		t.note("codex-login", "warning", "Switcher could not verify that it wrote the Codex login and left it alone. "+loginWarning)
-	}
-	// A login handed to Codex must go back to Switcher, with any refreshed
-	// tokens, before the accounts can resume.
-	took, adopted, err := t.reclaim()
-	if err != nil {
+	} else if err := t.reverseLogin(); err != nil {
 		t.note("codex-login", "failed", "Could not take back the login Codex was given: "+err.Error())
 		return t.finish(), fmt.Errorf("could not take back the login Codex was given: %w. Switcher stays handed back.", err)
-	}
-	if took {
-		message := "Switcher took back the login it gave Codex"
-		if adopted {
-			message += ", with the tokens Codex refreshed meanwhile"
-		}
-		message += "."
-		if t.rec.CodexConfig == "" {
-			message += " Codex has no login again, as before the hand-back; run codex login to give it one."
-		}
-		t.note("codex-login", "done", message+" Restart Codex if it is running, so it lets go of that login.")
 	}
 	if err := t.resume(); err != nil {
 		return t.finish(), err
@@ -865,65 +852,6 @@ func (m *Manager) SetUp(ctx context.Context) (Status, error) {
 		return t.finish(), errors.New("Hand-back is off. " + strings.Join(failed, " "))
 	}
 	return t.finish(), nil
-}
-
-// takeBackCodexLogin takes back the login hand-back gave Codex. Only a file
-// that holds nothing but that account's ChatGPT login goes: Switcher adopts
-// its tokens if Codex refreshed them, then removes it. Any other login is
-// Codex's own and stays, and Switcher keeps its own tokens, so neither has
-// two owners.
-func (m *Manager) takeBackCodexLogin(id, written string) (took, adopted bool, err error) {
-	c := m.deps.Codex
-	login, err := c.ReadLogin()
-	if err != nil {
-		return false, false, err
-	}
-	tokens, _, ok := login.Tokens()
-	if !ok || login.APIKey {
-		return false, false, nil
-	}
-	account, err := m.deps.Accounts.Get(id)
-	if errors.Is(err, store.ErrNotFound) {
-		return false, false, nil // removed from Switcher meanwhile: the login is Codex's alone
-	}
-	if err != nil {
-		return false, false, err
-	}
-	if account.Token.AccountID == "" {
-		// Without an account id only the file as written, or one still
-		// holding the account's own refresh token, is known to be Switcher's.
-		if login.Digest() != written && tokens.RefreshToken != account.Token.RefreshToken {
-			return false, false, nil
-		}
-		return true, false, m.removeCodexLogin(login.Digest())
-	}
-	// Team seats share an account id; the email tells them apart.
-	if tokens.AccountID != account.Token.AccountID || !sameEmail(tokens.IDToken, account.Email) {
-		return false, false, nil
-	}
-	if tokens.RefreshToken != account.Token.RefreshToken {
-		token := account.Token
-		token.IDToken, token.AccessToken, token.RefreshToken = tokens.IDToken, tokens.AccessToken, tokens.RefreshToken
-		token.ExpiresAt = jwtClaimsOf(tokens.AccessToken).Exp
-		if err := m.deps.Accounts.AdoptToken(id, token); err != nil {
-			return false, false, err
-		}
-		adopted = true
-	}
-	return true, adopted, m.removeCodexLogin(login.Digest())
-}
-
-// removeCodexLogin removes auth.json while it is still the file as read. One
-// Codex rewrote since is newer still: that is an error, so Switcher stays
-// handed back and the next set-up takes the newer tokens.
-func (m *Manager) removeCodexLogin(read string) error {
-	if err := m.deps.Codex.RemoveLoginIfUnchanged(read); err != nil {
-		return err
-	}
-	if login, err := m.deps.Codex.ReadLogin(); err != nil || login.Digest() != "" {
-		return errors.New("Codex changed its login meanwhile; set Switcher up again to take the newer one")
-	}
-	return nil
 }
 
 // sameEmail reports whether an id token belongs to email. A token or account

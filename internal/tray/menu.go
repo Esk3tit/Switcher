@@ -85,6 +85,8 @@ func Build(st State, status Status, now time.Time) []Item {
 	}
 	if st.HandbackDamaged {
 		items = append(items, label("The hand-back record could not be read. Switcher uses no accounts."))
+	} else if st.HandbackUnverified {
+		items = append(items, label("Switcher could not verify the Codex changes. Accounts are stopped."))
 	} else if st.HandedBack {
 		items = append(items, label("Handed back: your tools use their providers directly"))
 	}
@@ -150,9 +152,13 @@ func Build(st State, status Status, now time.Time) []Item {
 		only += "; " + r.Host + "'s stays as it is"
 	}
 	title := "Hand back to the providers on this computer"
-	if st.HandbackDamaged {
+	if st.HandbackDamaged || st.HandbackUnverified {
+		explanation := "Clearing the unreadable record resumes accounts without reconnecting Codex"
+		if st.HandbackUnverified {
+			explanation = "Clearing the record resumes accounts. Switcher could not verify the Codex changes."
+		}
 		items = append(items, Item{Title: "✓ " + title, Children: []Item{
-			label(only), label("Clearing the unreadable record resumes accounts without reconnecting Codex"),
+			label(only), label(explanation),
 			label("Codex may still hold a Switcher account's login."), {Action: "hand-back:off", Title: "Clear record"},
 		}})
 	} else if st.HandedBack {

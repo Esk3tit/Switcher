@@ -204,3 +204,35 @@ func TestStatusDistinguishesDamagedHandback(t *testing.T) {
 		t.Error("missing damage warning")
 	}
 }
+
+func TestUnverifiedHandbackAndCombinedNotice(t *testing.T) {
+	const notice = "Codex may still hold a Switcher account's login. Codex was not reconnected. Available command: switcher setup codex"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/state":
+			w.Write([]byte(`{"handed_back":true,"handback_unverified":true}`))
+		case "/api/handback/guarded":
+			if r.Method == "GET" {
+				w.Write([]byte(`{"handed_back":true,"unverified":true}`))
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"handback": map[string]any{"handed_back": false, "steps": []map[string]string{{"tool": "switcher", "outcome": "done", "message": "Resumed accounts."}}}, "notice": notice})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	for _, cmd := range []string{"status", "hand-back"} {
+		if code, out, _ := run(t, srv.URL, "", cmd, "--json"); code != 0 || !strings.Contains(out, "unverified") {
+			t.Error("missing flag", cmd)
+		}
+		if code, out, _ := run(t, srv.URL, "", cmd); code != 0 || !strings.Contains(out, "could not verify") {
+			t.Error("missing explanation", cmd)
+		}
+	}
+	for _, args := range [][]string{{"hand-back", "off"}, {"hand-back", "off", "--json"}} {
+		if code, out, _ := run(t, srv.URL, "", args...); code != 0 || !strings.Contains(out, "may still hold") || !strings.Contains(out, "switcher setup codex") {
+			t.Error("lost combined notice")
+		}
+	}
+}

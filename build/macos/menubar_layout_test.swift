@@ -512,13 +512,14 @@ func runHostAndHandBackFixtures() {
     runtime.request = { request, completion in requests.append(request); completions.append(completion) }
     runtime.deviceToken = { "fixture-device-token" }
     var askedHosts: [String?] = []
-    var askedDamaged = false
+    var askedDamaged = false, askedUnverified = false
     var alerts: [(String, String)] = []
     runtime.showError = { alerts.append(($0, $1)) }
-    runtime.confirmHandBack = { _, host, damaged in
+    runtime.confirmHandBack = { _, host, damaged, unverified in
         confirmations += 1
         askedHosts.append(host)
         askedDamaged = damaged
+        askedUnverified = unverified
         return confirmations > 1
     }
     var hostAsks = 0
@@ -592,19 +593,26 @@ func runHostAndHandBackFixtures() {
     let clear = handBackConfirmation(on: false, host: nil, damaged: true)
     guard clear.informativeText.contains("may still hold"), clear.informativeText.contains("without reconnecting"),
           clear.buttons.last?.title == "Clear record" else { fail("Damaged record confirmation omitted the login warning") }
+    let unverified = handBackConfirmation(on: false, host: nil, unverified: true)
+    guard unverified.informativeText.contains("may still hold"), unverified.buttons.last?.title == "Clear record" else {
+        fail("Unverified record confirmation omitted the login warning")
+    }
     for (code, damaged, body, title, detail) in [
+        (200, false, #"{"notice":"Codex may still hold a login. Codex was not reconnected. switcher setup codex","handback":{"handed_back":false}}"#, "Hand-back is off", "may still hold a login. Codex was not reconnected. switcher setup codex"),
         (409, false, #"{"error":"Different profile","handback":{"handed_back":true}}"#, "Switcher stays handed back", "Different profile"),
         (200, true, #"{"notice":"Codex may still hold a Switcher account's login.","handback":{"handed_back":false}}"#, "Hand-back is off", "may still hold"),
         (200, false, #"{"warning":"Codex was not reconnected.","handback":{"handed_back":false}}"#, "Hand-back is off", "not reconnected")
     ] {
         var stopped = state(nil, handedBack: true)
         stopped.handback_damaged = damaged
+        stopped.handback_unverified = body.contains("switcher setup codex")
         delegate.applyMenuState(stopped)
         requests.removeAll()
         completions.removeAll()
         alerts.removeAll()
         choose(item("Set Switcher Up Again…", in: delegate.menu))
-        guard askedDamaged == damaged, let complete = completions.first, let url = requests.first?.url else {
+        guard askedDamaged == damaged, askedUnverified == (stopped.handback_unverified == true),
+              let complete = completions.first, let url = requests.first?.url else {
             fail("Menu did not confirm the recorded hand-back state")
         }
         complete(Data(body.utf8), HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil), nil)

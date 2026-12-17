@@ -731,3 +731,19 @@ func TestTrayWarnsBeforeClearingDamagedHandBack(t *testing.T) {
 		t.Error("lost recovery warning")
 	}
 }
+
+func TestTrayWarnsBeforeClearingUnverifiedHandBack(t *testing.T) {
+	f, ui, c, _ := newFixture(t)
+	f.set("handed_back", true)
+	f.set("handback_unverified", true)
+	c.Refresh(t.Context())
+	text := titles(find(ui.last(), "✓ Hand back").Children)
+	if !strings.Contains(text, "may still hold") || !strings.Contains(text, "Clear record") {
+		t.Error("unverified confirmation missing")
+	}
+	f.set("handbackReply", map[string]string{"notice": "Codex may still hold a login. Codex was not reconnected. Available command: switcher setup codex"})
+	c.Click(t.Context(), "hand-back:off")
+	if text := titles(ui.last()); !strings.Contains(text, "may still hold") || !strings.Contains(text, "switcher setup codex") {
+		t.Error("lost combined notice")
+	}
+}

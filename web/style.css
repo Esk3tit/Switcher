@@ -1111,7 +1111,7 @@ button.provider-mode-pill:hover { filter: brightness(1.15); }
 .confirm-logo { display: grid; place-items: center; width: 34px; height: 34px; margin-bottom: 12px; }
 .confirm-logo svg, .confirm-logo img { width: 30px; height: 30px; display: block; }
 .confirm-modal h3 { margin: 0 0 8px; font-size: 17px; }
-.confirm-message { margin: 0 0 18px; color: var(--dim); font-size: 14px; line-height: 1.55; }
+.confirm-message { white-space: pre-line; overflow-wrap: anywhere; margin: 0 0 18px; color: var(--dim); font-size: 14px; line-height: 1.55; }
 .confirm-actions { margin-top: 0; }
 .confirm-actions .danger {
   border-color: var(--danger);

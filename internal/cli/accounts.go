@@ -98,10 +98,11 @@ type Window struct {
 }
 
 type serverState struct {
-	Version         string `json:"version"`
-	HandedBack      bool   `json:"handed_back,omitempty"`
-	HandbackDamaged bool   `json:"handback_damaged,omitempty"`
-	Update          *struct {
+	Version            string `json:"version"`
+	HandedBack         bool   `json:"handed_back,omitempty"`
+	HandbackUnverified bool   `json:"handback_unverified,omitempty"`
+	HandbackDamaged    bool   `json:"handback_damaged,omitempty"`
+	Update             *struct {
 		Latest    string `json:"latest"`
 		Available bool   `json:"update_available"`
 	} `json:"update"`

@@ -136,17 +136,22 @@ It does not edit the file or test the native CLI.
   The status command returns hand-back fields directly. A `damaged` record
   keeps accounts stopped. Only explicit `hand-back off` clears it, without
   reconnecting Codex. Read the login warning and any failed step's `offers`.
-  `switcher status --json` also reports `handback_damaged`. A recovery
-  `notice` can accompany success. A `warning` means a step failed after
-  hand-back turned off. An error with `handback.handed_back` true means
-  accounts remain stopped.
-- Reversal and retry compare the exact saved path, even if a symlink now
-  redirects it. A mismatch blocks the operation and names both paths.
-  This holds even if either directory is missing. If the paths match
-  and the directory is absent, reversal succeeds without creating it.
-  A recorded entry or login then produces a `notice`. An interrupted
-  login write without a recorded digest also leaves the login alone.
-  See [recovery and login removal](details.md#codex-setup).
+  `unverified` means the record lacks a profile path for a Codex change
+  or a digest for a login. It blocks retry and keeps accounts stopped.
+  `switcher status --json` reports the local flags `handback_damaged`
+  and `handback_unverified`, even when paired with a host.
+- Read the complete `notice` on success. It combines login warnings,
+  the reconnect result and any setup offer. A `warning` means a step
+  failed after hand-back turned off. An error with `handback.handed_back`
+  true means accounts remain stopped.
+- A recorded path must match exactly. A missing directory at that same
+  path allows reversal without creating it. A 1.1.0 record has no path.
+  Reversal leaves Codex's login and configuration alone. If a warning
+  identifies a possible Switcher login, confirm its origin, quit Codex
+  and delete `auth.json` only in that Codex folder. Avoid `codex logout`
+  and `codex login` for cleanup because both attempt revocation. Sign in
+  to Switcher again if Codex already refreshed the login. See
+  [Codex recovery](details.md#codex-recovery).
 
 See [how Switcher edits config.toml](details.md#how-switcher-edits-configtoml).
 

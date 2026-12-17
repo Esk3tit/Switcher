@@ -101,3 +101,98 @@ func TestReadLoginKeepsWhatItDoesNotUnderstand(t *testing.T) {
 		t.Fatalf("keyring login: %+v", login)
 	}
 }
+
+func TestLoginFilesRefuseReplacedDirectoriesAndUnreadableSettings(t *testing.T) {
+	for _, kind := range []string{"directory", "parent", "config", "malformed", "empty store", "keyring"} {
+		t.Run(kind, func(t *testing.T) {
+			base := t.TempDir()
+			path := filepath.Join(base, "profile", "config.toml")
+			if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			tok := AuthTokens{AccessToken: "a", RefreshToken: "r"}
+			written, err := WriteLogin(path, tok, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "directory", "parent":
+				dir := filepath.Dir(path)
+				if kind == "parent" {
+					dir = base
+				}
+				dest := filepath.Join(t.TempDir(), "other")
+				if err := os.Rename(dir, dest); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(dest, dir); err != nil {
+					t.Fatal(err)
+				}
+			case "config":
+				if err := os.Symlink(filepath.Join(base, "missing"), path); err != nil {
+					t.Fatal(err)
+				}
+			case "empty store":
+				if err := os.WriteFile(path, []byte("cli_auth_credentials_store=''"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "malformed":
+				if err := os.WriteFile(path, []byte("x=["), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "keyring":
+				if err := os.WriteFile(path, []byte("cli_auth_credentials_store='keyring'"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := ReadLogin(path); kind != "keyring" && err == nil {
+				t.Error("read through unsafe profile")
+			}
+			if err := RemoveLoginIfUnchanged(path, written); err == nil {
+				t.Error("unsafe removal was allowed")
+			}
+			if err := os.Remove(AuthPath(path)); err != nil {
+				t.Error("login lost")
+			}
+			if _, err := WriteLogin(path, tok, time.Now()); err == nil {
+				t.Error("unsafe write was allowed")
+			}
+		})
+	}
+}
+
+func TestLoginCleanupUsesOriginalDirectory(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "profile")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	files, err := openConfigFiles(filepath.Join(dir, "config.toml"), false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer files.close()
+	if err := os.Rename(dir, dir+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), dir); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "auth.json")
+	if err := os.WriteFile(path, []byte("independent"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cause := errors.New("failed write")
+	if err := files.failedLoginWrite(cause); err != cause {
+		t.Error("missing file should count as cleaned up")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Error("removed login in redirected directory")
+	}
+	if err := os.Mkdir(filepath.Join(dir+"-old", "auth.json"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := files.failedLoginWrite(cause); !errors.Is(err, ErrLoginWriteUncertain) || !errors.Is(err, cause) {
+		t.Error("lost cleanup failure")
+	}
+}

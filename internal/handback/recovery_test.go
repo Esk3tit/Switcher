@@ -94,7 +94,11 @@ func TestRecordedProfile(t *testing.T) {
 			if err != nil || st.HandedBack {
 				t.Fatalf("off: %+v %v", st, err)
 			}
-			if f.codex.Check().Condition != "ready" {
+			if which == "old" {
+				if f.codex.Check().Condition == "ready" || !strings.Contains(stepText(st), "not reconnected") {
+					t.Error("legacy entry was not left alone")
+				}
+			} else if f.codex.Check().Condition != "ready" {
 				t.Fatal("not reconnected")
 			}
 		})
@@ -522,8 +526,8 @@ func TestFailedWriteLoginPreservesIndependentLogin(t *testing.T) {
 	}
 }
 
-// A stopped write has a checkpoint naming the selected account but no
-// digest. A login found after restart may have been created by Codex.
+// A digestless checkpoint blocks retries. Explicit off can still recognize
+// the exact stored refresh token, but never adopts another login.
 func TestRecoveryRequiresLoginDigest(t *testing.T) {
 	for _, retry := range []bool{false, true} {
 		f, _, acct := handedBackWithCodexLogin(t)
@@ -536,17 +540,17 @@ func TestRecoveryRequiresLoginDigest(t *testing.T) {
 			action = m.HandBack
 		}
 		st, err := action(t.Context())
-		if err != nil || st.HandedBack != retry {
-			t.Fatalf("retry=%v: %v", retry, err)
+		if retry {
+			if err == nil || !st.Unverified || !st.HandedBack || m.current().CodexLogin != acct.ID || readText(t, path) != raw {
+				t.Error("retry changed a login without proof")
+			}
+		} else if err != nil || st.HandedBack || len(f.accounts.adopted) > 0 {
+			t.Error("could not safely reverse the login")
 		}
-		if got, err := os.ReadFile(path); err != nil || string(got) != raw {
-			t.Error("changed login without proof of creation")
-		}
-		if !retry && !strings.Contains(stepText(st), loginWarning) {
-			t.Error("reversal omitted the possible login")
-		}
-		if retry && m.current().CodexLogin != "" {
-			t.Error("retry claimed a login without proof")
+		if !retry {
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Error("matching login stayed")
+			}
 		}
 	}
 }
