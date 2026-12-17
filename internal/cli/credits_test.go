@@ -10,7 +10,9 @@ import (
 func TestCreditsText(t *testing.T) {
 	on, off := true, false
 	spent := 12.4
-	now := time.Date(2030, 9, 1, 0, 0, 0, 0, time.UTC)
+	// The expiry date is shown on this computer's calendar, so the test's
+	// instants are noon there: two days on is the 3rd in every time zone.
+	now := time.Date(2030, 9, 1, 12, 0, 0, 0, time.Local)
 	for _, tc := range []struct {
 		c    *Credits
 		want string

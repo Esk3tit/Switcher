@@ -331,7 +331,8 @@ func TestLedgerIsReadWithinItsLimits(t *testing.T) {
 // Every ledger's totals are bounded, so even the most computers a summary
 // adds up, each with a ledger at the bound, cannot overflow.
 func TestTotalsCannotOverflow(t *testing.T) {
-	now := time.Now()
+	// The days asked for are UTC days, as the summary is added up in UTC.
+	now := time.Now().UTC()
 	big := Totals{UncachedInput: 1 << 62, CachedInput: 1 << 62, CacheCreation: 1 << 62, Output: 1 << 62, Reasoning: 1 << 62}
 	var devices []DeviceLedger
 	for i := 0; i < MaxDevices+1; i++ {
