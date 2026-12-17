@@ -254,6 +254,10 @@ type cliSetupConfig struct {
 	// Outdated: an older Switcher's Codex entry, which has Codex ask for a
 	// login of its own; the update replaces it.
 	Outdated bool `json:"outdated,omitempty"`
+	// Provider: the model_provider config.toml selects, read from the file.
+	Provider string `json:"provider,omitempty"`
+	// Line: for triple_quotes, the line with three quote marks in a row.
+	Line int `json:"line,omitempty"`
 }
 
 type cliSetupAccounts struct {
@@ -311,7 +315,7 @@ func (a *API) handleCLISetup(w http.ResponseWriter, r *http.Request) {
 				Condition: codex.Condition, Scope: "inspected_user_file", ExpectedURL: codex.ExpectedURL,
 				Ownership: codex.Ownership, InstallAction: codex.InstallAction,
 				RestoreAction: codex.RestoreAction, PendingOperation: codex.PendingOperation,
-				Outdated: codex.Outdated,
+				Outdated: codex.Outdated, Provider: codex.Provider, Line: codex.Line,
 			}
 			client.Verification = a.codexProbeStatus()
 		}
@@ -349,7 +353,7 @@ func (a *API) handleCLISetupInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := codexcfg.InstallAt(a.cliSetupPath(), a.cliSetupPort()); err != nil {
-		writeCodexSetupError(w, err)
+		a.writeCodexSetupError(w, err)
 		return
 	}
 	status := codexcfg.Check(a.cliSetupPath(), a.cliSetupPort())
@@ -360,28 +364,25 @@ func (a *API) handleCLISetupInstall(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"codex": status})
 }
 
-func writeCodexSetupError(w http.ResponseWriter, err error) {
-	code, message := http.StatusInternalServerError, "Could not update Codex configuration"
-	switch {
-	case errors.Is(err, codexcfg.ErrSelectionChanged):
-		code, message = http.StatusConflict, "Codex selects another provider, so nothing was changed; select Switcher again only if Codex should use it"
-	case errors.Is(err, codexcfg.ErrEntryRemoved):
-		code, message = http.StatusConflict, "Codex's configuration changed after an interrupted change and no longer has Switcher in it, so nothing was changed; set Codex up again only if it should use Switcher"
-	case errors.Is(err, codexcfg.ErrMultilineString):
-		code, message = http.StatusConflict, "Codex's config.toml has a multiline string (three quotes, such as developer_instructions = \"\"\"...\"\"\"), which Switcher does not edit, so nothing was changed. Write that string on one line (with \\n for line breaks) and run this again, or change the provider settings in config.toml yourself"
-	case errors.Is(err, codexcfg.ErrLegacyOwnershipUnknown):
-		code, message = http.StatusConflict, "Legacy Switcher setup has no recoverable previous selection"
-	case errors.Is(err, codexcfg.ErrInvalidConfig):
-		code, message = http.StatusConflict, "Fix the existing Codex configuration before configuring Switcher"
-	case errors.Is(err, codexcfg.ErrConfigConflict):
-		code, message = http.StatusConflict, "Codex configuration changed or cannot be safely edited, so nothing was changed. If Switcher's lines in it were edited, put them back, or remove both: the model_provider = \"switcher\" line and the [model_providers.switcher] table"
+// writeCodexSetupError says what happened and what config.toml now
+// selects. What can be done next is the status's to offer, so the message
+// names no command or action.
+func (a *API) writeCodexSetupError(w http.ResponseWriter, err error) {
+	code, message := http.StatusInternalServerError, codexcfg.Describe(err)
+	if errors.Is(err, codexcfg.ErrConfigConflict) || errors.Is(err, codexcfg.ErrInvalidConfig) ||
+		errors.Is(err, codexcfg.ErrSelectionChanged) || errors.Is(err, codexcfg.ErrEntryRemoved) ||
+		errors.Is(err, codexcfg.ErrLegacyOwnershipUnknown) {
+		code = http.StatusConflict
 	}
-	writeJSON(w, code, map[string]string{"error": message})
+	if selection := codexcfg.Selection(codexcfg.Check(a.cliSetupPath(), a.cliSetupPort())); selection != "" {
+		message += " " + selection
+	}
+	writeJSON(w, code, map[string]string{"error": message + " Check Codex status for what Switcher can do."})
 }
 
 func (a *API) codexSetupResult(w http.ResponseWriter, err error) {
 	if err != nil {
-		writeCodexSetupError(w, err)
+		a.writeCodexSetupError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"codex": codexcfg.Check(a.cliSetupPath(), a.cliSetupPort())})

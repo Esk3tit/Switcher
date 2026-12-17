@@ -98,13 +98,13 @@ func runSetup(c *ctx, args []string) error {
 		if err := c.cl.call(http.MethodPost, path, nil, &answer); err != nil {
 			return err
 		}
-		human := "Codex now uses Switcher."
-		if *reselect {
-			human = "Codex uses Switcher again."
-		} else if *legacy {
-			human = "Removed the older Switcher setup from Codex's config."
-		} else if *undo {
-			human = "Codex uses its previous provider again."
+		// What the file selects now, as Switcher read it back.
+		codex, _ := answer["codex"].(map[string]any)
+		provider, _ := codex["provider"].(string)
+		url, _ := codex["expected_url"].(string)
+		human := codexSelection(provider, url)
+		if *legacy || *undo {
+			human = "Switcher's entry is gone. " + human
 		} else if *test {
 			// One real request through Switcher's Codex route; the Codex CLI
 			// itself is not run.
@@ -135,6 +135,8 @@ func runSetup(c *ctx, args []string) error {
 				RestoreAction    string `json:"restore_action,omitempty"`
 				PendingOperation string `json:"pending_operation,omitempty"`
 				Outdated         bool   `json:"outdated,omitempty"`
+				Provider         string `json:"provider,omitempty"`
+				Line             int    `json:"line,omitempty"`
 			} `json:"configuration"`
 		} `json:"clients"`
 	}
@@ -151,20 +153,75 @@ func runSetup(c *ctx, args []string) error {
 		if state == "" || state == "not_checked" {
 			state = client.Stage
 		}
-		if client.Configuration.Outdated && state == "misconfigured" {
-			client.NextStep = "an older Switcher's entry: Codex asks for its own login; run switcher setup codex, then restart Codex"
-			if client.Configuration.InstallAction != "update" {
-				client.NextStep = "an older Switcher's entry: Codex asks for its own login; run switcher setup codex --remove-legacy, then switcher setup codex, then restart Codex"
+		if client.ID == "codex" {
+			// Facts, then the commands the status offers: the one source
+			// of what can be done next.
+			config := client.Configuration
+			var facts []string
+			if config.Outdated && state == "misconfigured" {
+				facts = append(facts, "an older Switcher's entry, so Codex asks for its own login")
+				state = "needs update"
 			}
-			state = "needs update"
-		}
-		if state == "multiline_string" {
-			client.NextStep = "config.toml has a string in three quotes, which Switcher does not edit; write it on one line, then run switcher setup codex"
+			if state == "triple_quotes" {
+				facts = append(facts, fmt.Sprintf("three quote marks in a row on line %d; Switcher does not edit this file", config.Line))
+			}
+			if config.PendingOperation != "" {
+				facts = append(facts, "an interrupted "+map[string]string{"install": "setup", "update": "update", "reselect": "reselect", "restore": "undo"}[config.PendingOperation]+" is on record")
+			}
+			if state != "invalid" && state != "unreadable" && state != "triple_quotes" && state != "conflict" || config.Provider != "" {
+				facts = append(facts, strings.TrimSuffix(strings.TrimPrefix(codexSelection(config.Provider, ""), "Codex's config.toml "), "."))
+			}
+			if offered := codexOffers(config.Condition, config.InstallAction, config.RestoreAction, config.PendingOperation); len(offered) > 0 {
+				facts = append(facts, "offers: "+strings.Join(offered, ", "))
+			}
+			client.NextStep = strings.Join(facts, "; ")
 		}
 		rows = append(rows, []string{client.Name, strings.ReplaceAll(state, "_", " "), client.NextStep})
 	}
 	fmt.Fprintln(c.out, table(rows))
 	return nil
+}
+
+// codexSelection says which provider Codex's config.toml selects, as read
+// back from the file.
+func codexSelection(provider, url string) string {
+	switch provider {
+	case "switcher":
+		if url != "" {
+			return "Codex's config.toml selects Switcher (" + url + ")."
+		}
+		return "Codex's config.toml selects Switcher."
+	case "":
+		return "Codex's config.toml has no model_provider line."
+	}
+	return fmt.Sprintf("Codex's config.toml selects %q.", provider)
+}
+
+// codexOffers are the commands for the actions the status offers.
+func codexOffers(condition, install, restore, pending string) []string {
+	if condition == "pending" {
+		switch pending {
+		case "restore":
+			return []string{"switcher setup codex --undo"}
+		case "reselect":
+			return []string{"switcher setup codex --reselect"}
+		}
+		return []string{"switcher setup codex"}
+	}
+	var offered []string
+	switch install {
+	case "configure", "update":
+		offered = append(offered, "switcher setup codex")
+	case "reselect":
+		offered = append(offered, "switcher setup codex --reselect")
+	}
+	switch restore {
+	case "restore":
+		offered = append(offered, "switcher setup codex --undo")
+	case "remove_legacy":
+		offered = append(offered, "switcher setup codex --remove-legacy")
+	}
+	return offered
 }
 
 func runStart(c *ctx, args []string) error {

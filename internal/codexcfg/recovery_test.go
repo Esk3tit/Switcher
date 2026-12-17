@@ -861,22 +861,37 @@ func TestStatusAfterAnInterruptedSetupIsWhatTheFileHolds(t *testing.T) {
 	}
 }
 
-// A multiline string is valid TOML Switcher does not edit, which is not the
-// same as Switcher's lines having been edited; an unfinished one is invalid.
-func TestMultilineStringsAreTheirOwnRefusal(t *testing.T) {
+// Three quote marks in a row are valid TOML Switcher does not edit, in a
+// multiline string, a comment or another string alike, which is not the
+// same as Switcher's lines having been edited; an unfinished multiline
+// string is invalid.
+func TestTripleQuotesAreTheirOwnRefusal(t *testing.T) {
 	for _, quote := range []string{`"""`, `'''`} {
-		valid := "developer_instructions = " + quote + "\nBe brief.\n" + quote + "\n"
-		path := writeFile(t, valid)
-		for _, err := range []error{InstallAt(path, 8787), ReselectAt(path, 8787)} {
-			if !errors.Is(err, ErrMultilineString) {
-				t.Fatalf("%s: %v", quote, err)
+		other := `'`
+		if quote != `"""` {
+			other = `"`
+		}
+		for _, tc := range []struct {
+			config string
+			line   int
+		}{
+			{"model = 1\ndeveloper_instructions = " + quote + "\nBe brief.\n" + quote + "\n", 2},
+			{"model = 1\n\n# see " + quote + " in the docs\n", 3},
+			{"developer_instructions = " + other + "Wrap SQL in " + quote + " delimiters" + other + "\n", 1},
+		} {
+			path := writeFile(t, tc.config)
+			for _, err := range []error{InstallAt(path, 8787), ReselectAt(path, 8787)} {
+				var quotes *TripleQuotesError
+				if !errors.Is(err, ErrTripleQuotes) || !errors.Is(err, ErrConfigConflict) || !errors.As(err, &quotes) || quotes.Line != tc.line {
+					t.Fatalf("%q: %v", tc.config, err)
+				}
 			}
-		}
-		if st := Check(path, 8787); st.Condition != "multiline_string" || st.InstallAction != "" {
-			t.Fatalf("%s: %+v", quote, st)
-		}
-		if got := read(t, path); got != valid {
-			t.Fatalf("%s: changed %q", quote, got)
+			if st := Check(path, 8787); st.Condition != "triple_quotes" || st.Line != tc.line || st.InstallAction != "" {
+				t.Fatalf("%q: %+v", tc.config, st)
+			}
+			if got := read(t, path); got != tc.config {
+				t.Fatalf("%q: changed %q", tc.config, got)
+			}
 		}
 		broken := writeFile(t, "developer_instructions = "+quote+"\nBe brief.\n")
 		for _, err := range []error{InstallAt(broken, 8787), Uninstall(broken)} {

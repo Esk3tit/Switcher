@@ -334,7 +334,7 @@ func (m *Manager) HandBack(ctx context.Context) (Status, error) {
 		m.mu.Lock()
 		m.last = steps
 		m.mu.Unlock()
-		return m.Status(), fmt.Errorf("%s: %w; nothing was handed back", tool, err)
+		return m.Status(), &notHandedBack{tool: tool, err: err}
 	}
 	checkpoint := func() error {
 		if err := m.save(&rec); err != nil {
@@ -464,22 +464,24 @@ func (m *Manager) handBackCodex(ctx context.Context, rec *record, checkpoint fun
 		if err := uninstall("tracked", c.Uninstall); err != nil {
 			return err
 		}
-		note("codex", "done", "Codex uses its previous provider again.")
+		note("codex", "done", "Switcher's entry is gone. "+codexcfg.Selection(c.Check()))
 	case status.Ownership == "legacy_candidate":
 		if err := uninstall("legacy", c.UninstallLegacy); err != nil {
 			return err
 		}
-		note("codex", "done", "Switcher's entry is gone from Codex's config; Codex uses OpenAI directly.")
-	case status.Condition == "multiline_string":
-		return codexConfigError(codexcfg.ErrMultilineString)
-	case status.Condition == "conflict" || status.Condition == "invalid":
-		return codexConfigError(nil)
+		note("codex", "done", "The older Switcher entry is gone. "+codexcfg.Selection(c.Check()))
+	case status.Condition == "triple_quotes":
+		return codexConfigError(&codexcfg.TripleQuotesError{Line: status.Line})
+	case status.Condition == "invalid":
+		return codexConfigError(codexcfg.ErrInvalidConfig)
+	case status.Condition == "conflict":
+		return codexConfigError(codexcfg.ErrConfigConflict)
 	case undoing:
-		note("codex", "done", "Codex uses its previous provider again.")
+		note("codex", "done", "Switcher's entry is gone. "+codexcfg.Selection(status))
 	case rec.CodexConfig != "":
-		note("codex", "unchanged", "Codex still uses its previous provider; setting Switcher up again points it at Switcher.")
+		note("codex", "unchanged", "Codex was not using Switcher. "+codexcfg.Selection(status))
 	default:
-		note("codex", "unchanged", "Codex was not set up to use Switcher.")
+		note("codex", "unchanged", strings.TrimSpace("Codex was not set up to use Switcher. "+codexcfg.Selection(status)))
 	}
 
 	login, err := c.ReadLogin()
@@ -533,17 +535,32 @@ func (m *Manager) handBackCodex(ctx context.Context, rec *record, checkpoint fun
 	return nil
 }
 
-// codexConfigError says how to get past a config.toml Switcher cannot edit.
-func codexConfigError(err error) error {
-	if errors.Is(err, codexcfg.ErrMultilineString) {
-		return fmt.Errorf("%w: write that string on one line (with \\n for line breaks) and hand back again, or remove Switcher's settings from config.toml yourself", err)
-	}
-	message := errors.New("Codex's config.toml changed outside Switcher or is invalid; fix it, or remove both of Switcher's settings yourself: the model_provider = \"switcher\" line and the [model_providers.switcher] table")
-	if err != nil {
-		return fmt.Errorf("%w (%w)", message, err)
-	}
-	return message
+// codexConfigError says what kept Codex's config.toml as it is, as facts;
+// what can be done next is the Codex status's to offer.
+// notHandedBack is a failed hand-back: the tool, what went wrong, and that
+// nothing was handed back.
+type notHandedBack struct {
+	tool string
+	err  error
 }
+
+func (e *notHandedBack) Error() string {
+	return e.tool + ": " + strings.TrimSuffix(e.err.Error(), ".") + "; nothing was handed back"
+}
+
+func (e *notHandedBack) Unwrap() error { return e.err }
+
+func codexConfigError(err error) error {
+	return &codexError{err}
+}
+
+type codexError struct{ err error }
+
+func (e *codexError) Error() string {
+	return codexcfg.Describe(e.err) + " Check Codex status for what Switcher can do."
+}
+
+func (e *codexError) Unwrap() error { return e.err }
 
 // SetUp redoes what the hand-back undid and lets Switcher use its accounts
 // again. A step that fails is reported; the rest still run, and that tool
@@ -645,9 +662,9 @@ func (m *Manager) setUp(ctx context.Context) ([]string, error) {
 	}
 	if rec.CodexConfig != "" && m.deps.Codex != nil {
 		if err := m.deps.Codex.Install(); err != nil {
-			failure("codex", "Could not point Codex at Switcher again", err)
+			failure("codex", "Codex was not pointed at Switcher", codexConfigError(err))
 		} else {
-			note("codex", "done", "Codex uses Switcher again.")
+			note("codex", "done", codexcfg.Selection(m.deps.Codex.Check()))
 		}
 	}
 	if err := m.save(nil); err != nil {

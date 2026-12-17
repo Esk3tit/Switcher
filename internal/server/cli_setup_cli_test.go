@@ -133,9 +133,9 @@ func TestCLIDoesNotResumeASetupTheUserTookOut(t *testing.T) {
 	}
 }
 
-// A multiline string is its own refusal with its own way out; an
-// unfinished one is invalid TOML.
-func TestCLIReportsAMultilineStringOnItsOwn(t *testing.T) {
+// Three quote marks in a row are their own refusal, named with their
+// line; an unfinished multiline string is invalid TOML.
+func TestCLIReportsTripleQuotesOnTheirOwn(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.toml")
 	const instructions = "developer_instructions = \"\"\"\nBe brief.\n\"\"\"\n"
 	if err := os.WriteFile(configPath, []byte(instructions), 0o600); err != nil {
@@ -148,11 +148,11 @@ func TestCLIReportsAMultilineStringOnItsOwn(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	code, out, errOut := runCLI(t, srv.URL, "setup", "--json")
-	if code != 0 || !strings.Contains(out, `"condition":"multiline_string"`) {
+	if code != 0 || !strings.Contains(out, `"condition":"triple_quotes"`) || !strings.Contains(out, `"line":1`) {
 		t.Fatalf("status: %d %s %s", code, out, errOut)
 	}
 	code, out, errOut = runCLI(t, srv.URL, "setup", "codex", "--json")
-	if code == 0 || !strings.Contains(out+errOut, "has a multiline string") || strings.Contains(out+errOut, "remove both") {
+	if code == 0 || !strings.Contains(out+errOut, "three quote marks in a row on line 1") || strings.Contains(out+errOut, "remove both") {
 		t.Fatalf("setup: %d %s %s", code, out, errOut)
 	}
 	if got, _ := os.ReadFile(configPath); string(got) != instructions {
@@ -162,7 +162,7 @@ func TestCLIReportsAMultilineStringOnItsOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, errOut = runCLI(t, srv.URL, "setup", "codex", "--json")
-	if code == 0 || !strings.Contains(out+errOut, "Fix the existing Codex configuration") {
+	if code == 0 || !strings.Contains(out+errOut, "is not valid TOML") {
 		t.Fatalf("unfinished string: %d %s %s", code, out, errOut)
 	}
 }

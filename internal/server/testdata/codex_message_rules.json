@@ -1,0 +1,24 @@
+{
+  "about": "Messages about Codex's config state facts: what happened and what config.toml now holds. Next steps come only from the status (install_action, restore_action, pending_operation, the dashboard's buttons). A message may say \"Check Codex status\"; it names no command or action. Read by internal/server/codex_messages_test.go and web/app_state_test.mjs.",
+  "forbidden": [
+    "switcher (setup|install|uninstall)",
+    "--(undo|reselect|remove-legacy|legacy-remove)",
+    "\\brun\\b",
+    "select switcher again",
+    "configure codex",
+    "\\bremov(e|ing) (both|it|them|switcher|the)",
+    "put (them|the lines) back",
+    "write (that|the) string",
+    "set (codex|it|switcher) up",
+    "setting (codex|switcher) up",
+    "restor(e|ing) the previous",
+    "\\bfix (it|the)",
+    "check again",
+    "try again",
+    "then restart",
+    "\\bupdate it\\b",
+    "only if",
+    "uses its previous provider again",
+    "uses openai directly"
+  ]
+}

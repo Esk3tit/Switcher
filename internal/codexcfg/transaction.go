@@ -66,8 +66,8 @@ func parseLayout(raw []byte) (tomlLayout, error) {
 	if err := validateTOML(raw); err != nil {
 		return layout, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
 	}
-	if bytes.Contains(raw, []byte(`"""`)) || bytes.Contains(raw, []byte(`'''`)) {
-		return layout, fmt.Errorf("%w: %w", ErrConfigConflict, ErrMultilineString)
+	if line := tripleQuoteLine(raw); line > 0 {
+		return layout, &TripleQuotesError{Line: line}
 	}
 	// The validated TOML is also decoded by Check. Source spans below are
 	// conservative: when a valid TOML form is not unambiguously editable,
@@ -137,6 +137,21 @@ func parseLayout(raw []byte) (tomlLayout, error) {
 		}
 	}
 	return layout, nil
+}
+
+// tripleQuoteLine is the line where three quote marks in a row first
+// appear, or 0.
+func tripleQuoteLine(raw []byte) int {
+	at := -1
+	for _, quotes := range []string{`"""`, `'''`} {
+		if i := bytes.Index(raw, []byte(quotes)); i >= 0 && (at < 0 || i < at) {
+			at = i
+		}
+	}
+	if at < 0 {
+		return 0
+	}
+	return bytes.Count(raw[:at], []byte("\n")) + 1
 }
 
 func eol(raw []byte) string {
@@ -822,7 +837,7 @@ func checkAt(path string, port int) Status {
 		s, err := settle(j, raw, exists)
 		if err != nil {
 			status = statusOf(raw, exists, journal{}, false, port)
-			if status.Condition != "invalid" && status.Condition != "multiline_string" {
+			if status.Condition != "invalid" && status.Condition != "triple_quotes" {
 				status.Condition, status.Ownership, status.InstallAction, status.RestoreAction = "conflict", "conflict", "", ""
 			}
 			status.PendingOperation = j.Operation
@@ -833,6 +848,7 @@ func checkAt(path string, port int) Status {
 		}
 		status.Condition, status.Ownership, status.InstallAction = "pending", "pending", ""
 		status.PendingOperation = j.Operation
+		status.Provider, _ = providerIn(string(raw)).(string)
 		return status
 	}
 	return statusOf(raw, exists, j, tracked, port)
@@ -844,12 +860,14 @@ func statusOf(raw []byte, exists bool, j journal, tracked bool, port int) Status
 	if !exists {
 		return status
 	}
+	status.Provider, _ = providerIn(string(raw)).(string)
 	layout, err := parseLayout(raw)
 	if err != nil {
 		status.Condition, status.InstallAction = "invalid", ""
+		var quotes *TripleQuotesError
 		switch {
-		case errors.Is(err, ErrMultilineString):
-			status.Condition, status.Ownership = "multiline_string", "conflict"
+		case errors.As(err, &quotes):
+			status.Condition, status.Ownership, status.Line = "triple_quotes", "conflict", quotes.Line
 		case errors.Is(err, ErrConfigConflict):
 			status.Condition, status.Ownership = "conflict", "conflict"
 		}

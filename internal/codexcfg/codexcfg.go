@@ -6,6 +6,7 @@ package codexcfg
 
 import (
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -27,10 +28,12 @@ var (
 	// has since changed the file, and Switcher is not in it. Only a new setup
 	// adds it.
 	ErrEntryRemoved = errors.New("the Codex configuration changed after an interrupted change and no longer has Switcher in it")
-	// ErrMultilineString means config.toml holds a multiline string (three
-	// quotes), which Switcher does not edit: its lines cannot be told from
-	// the string's. It also counts as ErrConfigConflict.
-	ErrMultilineString = errors.New("Codex's config.toml has a multiline string, which Switcher does not edit")
+	// ErrTripleQuotes means config.toml has three quote marks in a row
+	// somewhere: a multiline string, or inside a comment or another string.
+	// Switcher does not edit such a file, since it cannot tell its own lines
+	// from a multiline string's. A *TripleQuotesError says on which line; it
+	// also counts as ErrConfigConflict.
+	ErrTripleQuotes = errors.New("Codex's config.toml has three quote marks in a row")
 )
 
 // Switcher's proxy owns Codex's authentication: it drops whatever
@@ -104,6 +107,59 @@ type Status struct {
 	// again replaces it; Codex and tools that run it, such as T3 Code, then
 	// need a restart.
 	Outdated bool `json:"outdated,omitempty"`
+	// Provider is the model_provider config.toml selects, as read from the
+	// file; empty when it has none (Codex then uses OpenAI) or cannot be
+	// read.
+	Provider string `json:"provider,omitempty"`
+	// Line is, for condition triple_quotes, the line where three quote marks
+	// in a row first appear.
+	Line int `json:"line,omitempty"`
+}
+
+// TripleQuotesError is ErrTripleQuotes with the line it was found on.
+type TripleQuotesError struct{ Line int }
+
+func (e *TripleQuotesError) Error() string {
+	return fmt.Sprintf("%v on line %d", ErrTripleQuotes, e.Line)
+}
+
+func (e *TripleQuotesError) Is(target error) bool {
+	return target == ErrTripleQuotes || target == ErrConfigConflict
+}
+
+// Describe says what a refused setup, undo or reselect means, as facts:
+// what happened and what config.toml holds. It never says what to do next;
+// that is the status's to offer.
+func Describe(err error) string {
+	var quotes *TripleQuotesError
+	switch {
+	case errors.As(err, &quotes):
+		return fmt.Sprintf("Nothing was changed: Codex's config.toml has three quote marks in a row on line %d (a multiline string, or inside a comment or another string), and Switcher does not edit a file that has them anywhere.", quotes.Line)
+	case errors.Is(err, ErrSelectionChanged):
+		return "Nothing was changed: Codex's config.toml does not select Switcher."
+	case errors.Is(err, ErrEntryRemoved):
+		return "Nothing was changed: Codex's config.toml changed after an interrupted change and no longer has Switcher in it."
+	case errors.Is(err, ErrLegacyOwnershipUnknown):
+		return "Nothing was changed: an older Switcher's entry in Codex's config.toml has no record of the provider selected before it."
+	case errors.Is(err, ErrInvalidConfig):
+		return "Nothing was changed: Codex's config.toml is not valid TOML."
+	case errors.Is(err, ErrConfigConflict):
+		return "Nothing was changed: Switcher's own lines in Codex's config.toml are not as Switcher wrote them, or the file has a form Switcher does not edit."
+	}
+	return "Codex's config.toml could not be changed."
+}
+
+// Selection says which provider config.toml selects, as read back.
+func Selection(status Status) string {
+	switch {
+	case status.Condition == "invalid" || status.Condition == "unreadable" || status.Condition == "conflict" && status.Provider == "":
+		return ""
+	case status.Provider == providerID:
+		return "Codex's config.toml selects Switcher."
+	case status.Provider != "":
+		return fmt.Sprintf("Codex's config.toml selects %q.", status.Provider)
+	}
+	return "Codex's config.toml has no model_provider line."
 }
 
 // Check is read-only. Interrupted transitions are reported as pending until

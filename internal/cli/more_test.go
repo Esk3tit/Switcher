@@ -69,7 +69,7 @@ func recorder(t *testing.T) (string, func() []string) {
 		case "POST /api/claude/sync":
 			io.WriteString(w, `{"status":"ok","detail":"Added 3 session pointers."}`)
 		case "POST /api/cli-setup/codex/reselect":
-			io.WriteString(w, `{"codex":{}}`)
+			io.WriteString(w, `{"codex":{"condition":"ready","provider":"switcher","expected_url":"http://127.0.0.1:8787/codex/v1"}}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -135,7 +135,7 @@ func TestEveryFeatureHasACommand(t *testing.T) {
 
 	refuse("--yes", "desktop", "sync")
 	expect("Claude sessions synced. Added 3 session pointers.", "desktop", "sync", "--yes")
-	expect("Codex uses Switcher again.", "setup", "codex", "--reselect")
+	expect("Codex's config.toml selects Switcher (http://127.0.0.1:8787/codex/v1).", "setup", "codex", "--reselect")
 
 	refuse("--yes", "quit")
 	expect("Switcher is quitting.", "quit", "--yes")

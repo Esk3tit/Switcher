@@ -950,7 +950,7 @@ func TestHandBackWorksAfterRemovingAnEditedCodexEntryByHand(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := New(f.dir, f.deps())
-	if _, err := m.HandBack(context.Background()); err == nil || !strings.Contains(err.Error(), "remove both of Switcher's settings") {
+	if _, err := m.HandBack(context.Background()); !errors.Is(err, codexcfg.ErrConfigConflict) || !strings.Contains(err.Error(), "not as Switcher wrote them") {
 		t.Fatalf("edited entry: %v", err)
 	}
 	if err := os.WriteFile(f.codexPath, []byte("model = \"gpt-5\"\n"), 0o600); err != nil {
@@ -1048,9 +1048,10 @@ func TestAFailedHandBackForgetsNothingAboutAStoppedSetup(t *testing.T) {
 	}
 }
 
-// A multiline string is not an edit of Switcher's lines, and removing them
-// would not get past it, so the hand-back says what does.
-func TestHandBackNamesAMultilineStringAsItsOwnProblem(t *testing.T) {
+// Three quote marks in a row are not an edit of Switcher's lines, and
+// removing those would not get past them: the hand-back names them and their
+// line, and no way on.
+func TestHandBackNamesTripleQuotesAsTheirOwnProblem(t *testing.T) {
 	f := newFixture(t)
 	config := "developer_instructions = '''\nBe brief.\n'''\n" + readText(t, f.codexPath)
 	if err := os.WriteFile(f.codexPath, []byte(config), 0o600); err != nil {
@@ -1058,7 +1059,7 @@ func TestHandBackNamesAMultilineStringAsItsOwnProblem(t *testing.T) {
 	}
 	m := New(f.dir, f.deps())
 	_, err := m.HandBack(context.Background())
-	if !errors.Is(err, codexcfg.ErrMultilineString) || !strings.Contains(err.Error(), "on one line") || strings.Contains(err.Error(), "remove both") {
+	if !errors.Is(err, codexcfg.ErrTripleQuotes) || !strings.Contains(err.Error(), "three quote marks in a row on line 1") || strings.Contains(err.Error(), "remov") {
 		t.Fatalf("hand-back: %v", err)
 	}
 	if got := readText(t, f.codexPath); got != config {
