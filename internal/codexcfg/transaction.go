@@ -49,6 +49,7 @@ type tomlLayout struct {
 	block      textSpan
 	firstTable int
 	selected   string
+	line       string // the selection line as written, with its ending
 	blockPort  int
 }
 
@@ -105,6 +106,7 @@ func parseLayout(raw []byte) (tomlLayout, error) {
 					return layout, fmt.Errorf("%w: duplicate model_provider", ErrConfigConflict)
 				}
 				layout.selection = textSpan{start, end}
+				layout.line = string(raw[start:end])
 			}
 		}
 		start = end
@@ -490,7 +492,7 @@ func settle(j journal, raw []byte, exists bool) (settlement, error) {
 		}
 		s.journal = settledAs(j, entry)
 		resumable := layout.selected == providerID ||
-			j.Operation == "reselect" && entry.block == j.OwnedBlock && layout.selected == recordedProvider(j)
+			j.Operation == "reselect" && entry.block == j.OwnedBlock && keptLine(layout, j)
 		s.moved = !resumable
 		if !untouched && !written {
 			// The file is not one Switcher wrote, so it is not its to delete.
@@ -507,7 +509,22 @@ func settle(j journal, raw []byte, exists bool) (settlement, error) {
 func leftBehind(j journal, exists bool, layout tomlLayout) bool {
 	return j.SourceExists && !exists ||
 		j.Operation == "update" || j.Operation == "reselect" ||
-		layout.selected != recordedProvider(j)
+		!keptLine(layout, j)
+}
+
+// keptLine reports that the file's provider selection is still the line the
+// record holds from before Switcher's, apart from the ending of the line. A
+// line the user wrote since, even one naming the same provider in other
+// words or with a comment, is their choice.
+func keptLine(layout tomlLayout, j journal) bool {
+	return withoutEnding(layout.line) == withoutEnding(j.OriginalLine)
+}
+
+func withoutEnding(line string) string {
+	if trimmed, ok := strings.CutSuffix(line, "\n"); ok {
+		return strings.TrimSuffix(trimmed, "\r")
+	}
+	return line
 }
 
 // settleRecord settles the record against the file, for a caller that holds the

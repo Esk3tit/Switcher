@@ -665,3 +665,75 @@ func TestSetupRefusesAFileItCouldNotReadBack(t *testing.T) {
 		}
 	}
 }
+
+// After an interruption, a provider line the user wrote is their choice even
+// when it names the provider they had before: only the recorded line itself,
+// ending aside, means nothing has changed since.
+func TestAnInterruptedChangeStopsForAnEditedProviderLine(t *testing.T) {
+	const before = "model_provider = \"openai\"\nmodel = \"gpt-5\"\n"
+	for _, mine := range []string{
+		`model_provider = "openai" # stay direct`,
+		`model_provider = 'openai'`,
+		`model_provider="openai"`,
+	} {
+		chosen := strings.Replace(before, `model_provider = "openai"`, mine, 1)
+		for _, stage := range []string{"journal_prepared", "config_replaced"} {
+			t.Run("reselect/"+mine+"/"+stage, func(t *testing.T) {
+				path := writeFile(t, before)
+				if err := InstallAt(path, 8787); err != nil {
+					t.Fatal(err)
+				}
+				edit(t, path, func(f string) string { return strings.Replace(f, providerLine, `model_provider = "openai"`, 1) })
+				if !stopAt(stage, func() error { return ReselectAt(path, 8787) }) {
+					t.Fatal("reselect did not stop")
+				}
+				edit(t, path, func(f string) string {
+					return strings.Replace(strings.Replace(f, providerLine, `model_provider = "openai"`, 1), `model_provider = "openai"`, mine, 1)
+				})
+				picked := read(t, path)
+				if err := ReselectAt(path, 8787); !errors.Is(err, ErrSelectionChanged) {
+					t.Fatalf("reselect after the user's edit: %v", err)
+				}
+				if got := read(t, path); got != picked {
+					t.Fatalf("the user's line was replaced:\n%q", got)
+				}
+				if err := ReselectAt(path, 8787); err != nil || Check(path, 8787).Condition != "ready" {
+					t.Fatalf("asked again: %v", err)
+				}
+				if err := Uninstall(path); err != nil {
+					t.Fatal(err)
+				}
+				if got := read(t, path); !strings.Contains(got, mine+"\n") || strings.Contains(got, "switcher") {
+					t.Fatalf("undo: %q", got)
+				}
+			})
+			t.Run("setup/"+mine+"/"+stage, func(t *testing.T) {
+				path := writeFile(t, before)
+				if !stopAt(stage, func() error { return InstallAt(path, 8787) }) {
+					t.Fatal("setup did not stop")
+				}
+				edit(t, path, func(string) string { return chosen })
+				if err := InstallAt(path, 8787); !errors.Is(err, ErrEntryRemoved) {
+					t.Fatalf("setup after the user's edit: %v", err)
+				}
+				if got := read(t, path); got != chosen || hasRecord(path) {
+					t.Fatalf("the user's line was replaced (record %v):\n%q", hasRecord(path), got)
+				}
+				if err := InstallAt(path, 8787); err != nil || Check(path, 8787).Condition != "ready" {
+					t.Fatalf("asked again: %v", err)
+				}
+			})
+		}
+	}
+	// The recorded line, with or without its ending, is not the user's edit.
+	t.Run("unchanged line resumes", func(t *testing.T) {
+		path := writeFile(t, "model_provider = \"openai\"")
+		if !stopAt("config_replaced", func() error { return InstallAt(path, 8787) }) {
+			t.Fatal("setup did not stop")
+		}
+		edit(t, path, func(string) string { return "model_provider = \"openai\"" })
+		if err := InstallAt(path, 8787); err != nil || Check(path, 8787).Condition != "ready" {
+			t.Fatalf("resumed setup: %v", err)
+		}
+	})
+}
