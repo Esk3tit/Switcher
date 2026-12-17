@@ -1,17 +1,22 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"switcher/internal/quota"
+	"switcher/internal/update"
 	"switcher/internal/usage"
 )
 
@@ -469,12 +474,31 @@ const updateHelp = `Shows whether a newer Switcher is out, and installs it.
 
   switcher update                   the version here and the newest known
   switcher update check             ask for the newest release now
-  switcher update install --yes     install it; Switcher restarts, and
-                                    requests in flight are cut off
+  switcher update install --yes     check, install and confirm the restart
+                                    (cuts off requests in flight)
 
 Before installing, check that nothing is in flight: switcher desktop --json
 shows in_flight. For the host this computer uses: switcher update-host.
 `
+
+type updateState struct {
+	Current   string `json:"current,omitempty"`
+	Latest    string `json:"latest,omitempty"`
+	Available bool   `json:"update_available"`
+	Install   *struct {
+		Step     string  `json:"step"`
+		Fraction float64 `json:"fraction"`
+	} `json:"install,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+func (c *ctx) updateState() (updateState, error) {
+	var st updateState
+	err := c.cl.call(http.MethodGet, "/api/update", nil, &st)
+	// Versions read the same everywhere: 1.53.0, not v1.53.0.
+	st.Current, st.Latest = strings.TrimPrefix(st.Current, "v"), strings.TrimPrefix(st.Latest, "v")
+	return st, err
+}
 
 func runUpdate(c *ctx, args []string) error {
 	fs := c.flags("update")
@@ -483,56 +507,28 @@ func runUpdate(c *ctx, args []string) error {
 	if err != nil {
 		return err
 	}
-	type state struct {
-		Current   string `json:"current,omitempty"`
-		Latest    string `json:"latest,omitempty"`
-		Available bool   `json:"update_available"`
-		Install   *struct {
-			Step     string  `json:"step"`
-			Fraction float64 `json:"fraction"`
-		} `json:"install,omitempty"`
-		Error string `json:"error,omitempty"`
-	}
-	read := func() (state, error) {
-		var st state
-		err := c.cl.call(http.MethodGet, "/api/update", nil, &st)
-		// Versions read the same everywhere: 1.53.0, not v1.53.0.
-		st.Current, st.Latest = strings.TrimPrefix(st.Current, "v"), strings.TrimPrefix(st.Latest, "v")
-		return st, err
-	}
 	action := ""
 	if len(pos) == 1 {
 		action = pos[0]
 	}
 	switch action {
 	case "":
-	case "check":
+	case "check", "install":
+		if action == "install" && !*yes {
+			return usagef("installing restarts Switcher and cuts off requests in flight; add --yes to confirm")
+		}
 		if err := c.cl.call(http.MethodPost, "/api/update/check", nil, nil); err != nil {
 			return err
 		}
-	case "install":
-		if !*yes {
-			return usagef("installing restarts Switcher and cuts off requests in flight; add --yes to confirm")
-		}
-		st, err := read()
-		if err != nil {
-			return err
-		}
-		if !st.Available {
-			c.result(st, "Switcher "+st.Current+" is the newest release.")
-			return nil
-		}
-		if err := c.cl.call(http.MethodPost, "/api/update", nil, nil); err != nil {
-			return err
-		}
-		c.result(map[string]any{"installing": st.Latest, "from": st.Current}, "Installing Switcher "+st.Latest+"; it restarts by itself. Check with: switcher version")
-		return nil
 	default:
 		return usagef("use check or install, not %q", action)
 	}
-	st, err := read()
+	st, err := c.updateState()
 	if err != nil {
 		return err
+	}
+	if action == "install" {
+		return installUpdate(c, st)
 	}
 	human := "Switcher " + st.Current + " is the newest release."
 	switch {
@@ -545,6 +541,57 @@ func runUpdate(c *ctx, args []string) error {
 	}
 	c.result(st, human)
 	return nil
+}
+
+// installUpdate installs st.Latest if it is newer and waits for the
+// restarted server to report it.
+func installUpdate(c *ctx, st updateState) error {
+	if st.Current == "" || st.Latest == "" {
+		return errors.New("could not determine the running and latest Switcher versions")
+	}
+	if !st.Available {
+		c.result(st, "Switcher "+st.Current+" is the newest release.")
+		return nil
+	}
+	// A Mac install can take ten minutes, and a binary restart can drop the
+	// POST unanswered: only the version read afterwards confirms the install.
+	c.cl.http.Timeout = 11 * time.Minute
+	if err := c.cl.call(http.MethodPost, "/api/update", nil, nil); err != nil && !connectionDropped(err) {
+		return err
+	}
+	c.cl.http.Timeout = 2 * time.Second
+	version, err := waitForUpdate(st.Latest, c.updateState)
+	if err != nil {
+		return err
+	}
+	c.result(map[string]string{"from": st.Current, "current": version}, "Switcher updated to "+version+".")
+	return nil
+}
+
+func connectionDropped(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
+}
+
+// waitForUpdate polls until the server runs want or newer, and returns the
+// version it runs.
+func waitForUpdate(want string, read func() (updateState, error)) (string, error) {
+	var current string
+	err := wait(30*time.Second, 250*time.Millisecond, func() (bool, error) {
+		st, err := read()
+		switch {
+		case errors.Is(err, errNotRunning), connectionDropped(err), errors.Is(err, context.DeadlineExceeded):
+			return false, nil // still restarting
+		case err != nil:
+			return false, err
+		}
+		current = st.Current
+		return update.AtLeast(current, want), nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("could not confirm Switcher %s after restart: %w", want, err)
+	}
+	return current, nil
 }
 
 const autoResetHelp = `Sets whether Switcher spends an account's banked usage-limit reset by

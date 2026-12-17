@@ -53,12 +53,12 @@ func TestArchiveKeepsUsageWhoseLogIsGone(t *testing.T) {
 }
 
 // The first scan with an archive reads every log on disk, however old, and
-// keeps old usage per hour; later scans read only the recent window.
+// keeps old usage per half hour. Later scans read only the recent window.
 func TestFirstScanReadsEveryLog(t *testing.T) {
-	now := time.Now()
+	now := time.Date(2026, 12, 17, 23, 50, 0, 0, time.Local)
 	s := fixtureService(t, offlineClient(), now)
 	projects := filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "projects")
-	old := now.AddDate(-1, 0, -3)
+	old := time.Date(2025, 12, 14, 12, 0, 0, 0, time.Local)
 	path := filepath.Join(projects, "old.jsonl")
 	writeUsageFile(t, path, claudeLogLine(old, "a", 9)+claudeLogLine(old.Add(20*time.Minute), "b", 9))
 	if err := os.Chtimes(path, old, old); err != nil {

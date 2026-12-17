@@ -299,7 +299,7 @@ func restartApp(bundle, exe string) error {
 	if parent := os.Getppid(); parent > 1 && processPath(parent) == menu {
 		return relaunchApp(bundle, parent, os.Getpid())
 	}
-	time.Sleep(300 * time.Millisecond) // let the HTTP response flush
+	time.Sleep(300 * time.Millisecond)
 	return reexec.Exec(exe, os.Args, os.Environ())
 }
 

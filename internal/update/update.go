@@ -416,6 +416,11 @@ func (c *Checker) Latest() string {
 	return c.latest
 }
 
+// AtLeast accepts a newer build too, since the installer checks again before downloading.
+func AtLeast(current, target string) bool {
+	return validTag.MatchString(current) && validTag.MatchString(target) && compare(current, target) >= 0
+}
+
 // compare returns >0 when a is newer than b (semver-ish, v tolerated).
 func compare(a, b string) int {
 	a, b = strings.TrimPrefix(a, "v"), strings.TrimPrefix(b, "v")
@@ -520,7 +525,7 @@ func (c *Checker) installAndRestartFor(unattended bool) error {
 		chmod:      os.Chmod,
 		syncDir:    syncDirectory,
 		exec: func(path string) error {
-			time.Sleep(300 * time.Millisecond) // let the HTTP response flush
+			time.Sleep(300 * time.Millisecond)
 			return reexec.Exec(path, os.Args, os.Environ())
 		},
 	})
