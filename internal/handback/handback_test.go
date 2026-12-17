@@ -839,3 +839,37 @@ func TestSetUpNeverSharesWhileUsingAHost(t *testing.T) {
 		t.Fatalf("sharing left off without a word: %+v", status.Steps)
 	}
 }
+
+// An older Switcher's entry, which had Codex ask for its own login, still
+// counts as Codex using Switcher: the hand-back removes it, and setting up
+// again writes the current one.
+func TestAnOlderCodexEntryIsHandedBackAndSetUpAsTheCurrentOne(t *testing.T) {
+	f := newFixture(t)
+	for _, name := range []string{f.codexPath, filepath.Join(filepath.Dir(f.codexPath), "config.toml.switcher-state.json")} {
+		raw := readText(t, name)
+		if !strings.Contains(raw, "requires_openai_auth = false") {
+			t.Fatalf("%s:\n%s", name, raw)
+		}
+		if err := os.WriteFile(name, []byte(strings.Replace(raw, "requires_openai_auth = false", "requires_openai_auth = true", 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := codexcfg.Check(f.codexPath, 8787); got.Condition != "misconfigured" || !got.Outdated {
+		t.Fatalf("older entry: %+v", got)
+	}
+	m := New(f.dir, f.deps())
+	if _, err := m.HandBack(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if config := readText(t, f.codexPath); config != `model_provider = "openai"`+"\n" {
+		t.Fatalf("Codex config after hand-back: %q", config)
+	}
+	if _, err := m.SetUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	config := readText(t, f.codexPath)
+	if got := codexcfg.Check(f.codexPath, 8787); got.Condition != "ready" || got.Outdated ||
+		!strings.Contains(config, "requires_openai_auth = false") || strings.Contains(config, "requires_openai_auth = true") {
+		t.Fatalf("Codex after setup: %+v\n%s", got, config)
+	}
+}

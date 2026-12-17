@@ -239,6 +239,44 @@ on`), `menu_usage_bars`,
   against `compare.last_week` (the same days of the week before);
   "the last 7 days" is `--range 7`.
 - "Is the server busy?", "How are my machines doing?" See "Load" below.
+- "Codex says I'm not logged in", "T3 Code says the Codex CLI is not signed
+  in". Run `switcher setup --json` and read the `codex` client's
+  `configuration`. `outdated: true` means an older Switcher wrote Codex's
+  entry with `requires_openai_auth = true`, so Codex asks for its own login
+  although Switcher signs every request. Repair it only when `condition` is
+  `misconfigured` (Codex selects Switcher's entry): with
+  `install_action: "update"` run `switcher setup codex --json` (no `--yes`).
+  It cannot be taken back to the older entry: a later
+  `switcher setup codex --undo --json` removes Switcher's entry and gives
+  Codex back the provider it had before Switcher was first set up. With
+  `ownership: "legacy_candidate"` the entry has no record, so run
+  `switcher setup codex --remove-legacy --json`, then
+  `switcher setup codex --json`. Then tell the user to restart Codex and
+  T3 Code. With `condition` `not_selected` or `other_provider` the user chose
+  another provider in Codex's config, or removed its provider line: Codex is
+  not using Switcher, so its login prompt is that provider's, and
+  `switcher setup codex` would take the choice over. Leave it unless the
+  user asks, and then run only what the status offers, never an action it
+  does not list: `install_action: "reselect"` is
+  `switcher setup codex --reselect --json` (Codex uses Switcher again);
+  `restore_action: "restore"` is `switcher setup codex --undo --json`
+  (Switcher's entry goes, the rest stays; with no `install_action` it is the
+  only offer, and `switcher setup codex --json` afterwards reconnects Codex
+  only if the user asked for that); `restore_action: "remove_legacy"` is
+  `switcher setup codex --remove-legacy --json` (keeps their choice; follow
+  it with `switcher setup codex --json` only if they asked for Switcher).
+  With `condition: "pending"` a change was
+  interrupted: finish it the way it was going, by `pending_operation`:
+  `restore` (an undo) with `switcher setup codex --undo --json`, `reselect`
+  with `switcher setup codex --reselect --json`, `install` or `update` with
+  `switcher setup codex --json`; any other command would reverse it.
+  Switcher's entry says `requires_openai_auth = false`: Codex sends no login
+  of its own to Switcher and never asks to sign in, so it needs no
+  `codex login`; Codex's built-in image tool is then off. Other fields:
+  `condition` (`ready`, `missing`, `not_selected`, `other_provider`,
+  `misconfigured`, `pending`, `conflict`, `invalid`), `scope`,
+  `expected_url`, `install_action` (`configure`, `update`, `reselect`),
+  `restore_action` (`restore`, `remove_legacy`).
 
 ## Load: how busy every computer is
 

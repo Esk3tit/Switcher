@@ -28,7 +28,7 @@ Over SSH, forward it with `ssh -L 8787:127.0.0.1:8787` first.
 | Keep awake | `caffeinate`, `pmset` for a closed lid (one-time sudoers rule) | `systemd-inhibit`: sleep, idle and, for a closed lid, lid-switch inhibitor locks; no setup |
 | Battery guard | `pmset -g batt` | `/sys/class/power_supply` |
 | Claude Code login | Keychain (`Claude Code-credentials`) | `~/.claude/.credentials.json` (0600), as Claude Code keeps it on Linux |
-| Codex | `~/.codex/config.toml` | the same; Codex's own login stays in `auth.json` or, with `cli_auth_credentials_store`, the Secret Service keyring |
+| Codex | `~/.codex/config.toml` | the same; Codex's own login stays in `auth.json` or, with `cli_auth_credentials_store`, the Secret Service keyring. Codex needs none: Switcher's entry has `requires_openai_auth = false` |
 | Copilot import | `~/Library/Application Support/github-copilot/apps.json` | `$XDG_CONFIG_HOME/github-copilot/apps.json` |
 | Claude Desktop routing | yes | the same `~/.claude/settings.json` mechanism |
 | Desktop restart | yes | yes, for the `claude-desktop` package in a systemd user session (see below) |

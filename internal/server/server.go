@@ -251,6 +251,9 @@ type cliSetupConfig struct {
 	InstallAction    string `json:"install_action,omitempty"`
 	RestoreAction    string `json:"restore_action,omitempty"`
 	PendingOperation string `json:"pending_operation,omitempty"`
+	// Outdated: an older Switcher's Codex entry, which has Codex ask for a
+	// login of its own; the update replaces it.
+	Outdated bool `json:"outdated,omitempty"`
 }
 
 type cliSetupAccounts struct {
@@ -308,6 +311,7 @@ func (a *API) handleCLISetup(w http.ResponseWriter, r *http.Request) {
 				Condition: codex.Condition, Scope: "inspected_user_file", ExpectedURL: codex.ExpectedURL,
 				Ownership: codex.Ownership, InstallAction: codex.InstallAction,
 				RestoreAction: codex.RestoreAction, PendingOperation: codex.PendingOperation,
+				Outdated: codex.Outdated,
 			}
 			client.Verification = a.codexProbeStatus()
 		}
