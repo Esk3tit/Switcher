@@ -214,6 +214,10 @@ func TestEveryPairOfSwitchersTwoSettingsAfterAStoppedChange(t *testing.T) {
 						t.Run(name, func(t *testing.T) {
 							t.Parallel()
 							path, journal := place(t)
+							status := checkOffers(t, path, c.port)
+							if (status.Condition == "stop_once") != (!refused && !resumes) {
+								t.Fatalf("stop=%t, got %+v", !refused && !resumes, status)
+							}
 							st, err := Recover(path, c.port)
 							if (err != nil) != refused || err == nil && st.Condition == "pending" {
 								t.Fatalf("recover: %v %+v, refused should be %v", err, st, refused)

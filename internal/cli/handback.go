@@ -8,10 +8,9 @@ import (
 )
 
 const handBackHelp = `Hand every tool back to its provider, for example before you remove
-Switcher. Codex, Claude Code and Claude Desktop then talk to OpenAI and
-Anthropic directly with their own logins, and keep working without Switcher:
+Switcher. The changes apply to this computer.
 
-  - Codex's config.toml gets its previous provider back. A Codex with no
+  - Switcher removes its entry from Codex's config.toml. A Codex with no
     login of its own gets the Codex account selected in Switcher.
   - Claude Code keeps its login; one with none gets the selected Claude
     account. Claude Code refreshes it itself from then on.
@@ -26,6 +25,7 @@ Anthropic directly with their own logins, and keep working without Switcher:
 `
 
 type handbackStatus struct {
+	AlreadyOff bool   `json:"already_off,omitempty"`
 	HandedBack bool   `json:"handed_back"`
 	Since      string `json:"since,omitempty"`
 	Incomplete bool   `json:"incomplete,omitempty"`
@@ -89,6 +89,8 @@ func runHandBack(c *ctx, args []string) error {
 	case answer.Warning != "":
 		fmt.Fprint(c.out, b.String())
 		return errors.New(answer.Warning)
+	case answer.Handback.AlreadyOff:
+		b.WriteString("Hand-back was already off. Nothing changed.")
 	case on:
 		b.WriteString("Your tools are handed back. Switcher can be removed, or set up again with: switcher hand-back off")
 	default:

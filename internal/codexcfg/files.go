@@ -37,7 +37,7 @@ var (
 
 func checkSize(raw []byte) error {
 	if len(raw) > maxFileSize {
-		return fmt.Errorf("%w: file too large", ErrConfigConflict)
+		return fmt.Errorf("%w: file too large (4 MiB limit)", ErrConfigConflict)
 	}
 	return nil
 }

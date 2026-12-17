@@ -1,5 +1,5 @@
 {
-  "about": "Messages about Codex's config state facts: what happened and what config.toml now holds. Next steps come only from the status (install_action, restore_action, pending_operation, the dashboard's buttons). A message may say \"Check Codex status\"; it names no command or action. Read by internal/server/codex_messages_test.go and web/app_state_test.mjs.",
+  "about": "Messages about Codex's config state facts: what happened and what config.toml now holds. Next steps come only from the status (offers and the dashboard's buttons). A message may say \"Check Codex status\"; it names no command or action. Read by internal/server/codex_messages_test.go and web/app_state_test.mjs.",
   "forbidden": [
     "switcher (setup|install|uninstall)",
     "--(undo|reselect|remove-legacy|legacy-remove)",

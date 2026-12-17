@@ -16,7 +16,7 @@ func TestTrackedCodexRestoreKeepsOtherEditsAndPriorSelection(t *testing.T) {
 	if err := InstallAt(path, 9123); err != nil {
 		t.Fatal(err)
 	}
-	if got := Check(path, 9123); got.Condition != "ready" || got.Ownership != "tracked" || got.RestoreAction != "restore" {
+	if got := Check(path, 9123); got.Condition != "ready" || got.Ownership != "tracked" || !offered(got, "restore") {
 		t.Fatalf("tracked install: %+v", got)
 	}
 	if err := os.WriteFile(path, []byte(strings.Replace(read(t, path), `trust_level = "trusted"`, `trust_level = "very-trusted"`, 1)), 0o600); err != nil {
@@ -68,7 +68,7 @@ func TestReselectDoesNotReplaceRecordedPriorWithSwitcher(t *testing.T) {
 	if err := os.WriteFile(path, []byte(modified), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := Check(path, 8787); got.InstallAction == "reselect" || got.RestoreAction == "restore" {
+	if got := Check(path, 8787); offered(got, "reselect") || offered(got, "restore") {
 		t.Fatalf("altered owned selection offered destructive action: %+v", got)
 	}
 	if err := ReselectAt(path, 8787); !errors.Is(err, ErrConfigConflict) {
@@ -147,7 +147,7 @@ func TestTrackedCodexSelectionChangeAndExplicitReselect(t *testing.T) {
 			t.Fatal("failed install changed user's provider")
 		}
 	}
-	if got := Check(path, 8787); got.InstallAction != "reselect" || got.RestoreAction != "restore" {
+	if got := Check(path, 8787); !offered(got, "reselect") || !offered(got, "restore") {
 		t.Fatalf("status after user selection: %+v", got)
 	}
 	if err := ReselectAt(path, 9123); err != nil {
@@ -182,7 +182,7 @@ func TestTrackedCodexUninstallPreservesUserSelection(t *testing.T) {
 
 func TestLegacyCodexRequiresExplicitRemoval(t *testing.T) {
 	path := writeFile(t, providerLine+"\n\n"+block)
-	if got := Check(path, 8787); got.Ownership != "legacy_candidate" || got.RestoreAction != "remove_legacy" {
+	if got := Check(path, 8787); got.Ownership != "legacy_candidate" || !offered(got, "remove_legacy") {
 		t.Fatalf("legacy status: %+v", got)
 	}
 	if err := Uninstall(path); !errors.Is(err, ErrLegacyOwnershipUnknown) {
@@ -202,7 +202,7 @@ func TestLegacyCodexRequiresExplicitRemoval(t *testing.T) {
 
 func TestLegacyCommentedSelectionDoesNotOfferRemoval(t *testing.T) {
 	path := writeFile(t, providerLine+" # user's note\n\n"+block)
-	if got := Check(path, 8787); got.RestoreAction == "remove_legacy" {
+	if got := Check(path, 8787); offered(got, "remove_legacy") {
 		t.Fatalf("legacy action offered for edited selection: %+v", got)
 	}
 	if err := UninstallLegacy(path); !errors.Is(err, ErrConfigConflict) {
@@ -214,7 +214,7 @@ func TestLegacyRemovalAcceptsOldMixedLineEndings(t *testing.T) {
 	// The v0.5.0 line editor replaced the top-level line with LF and
 	// appended an LF block without rewriting unrelated CRLF settings.
 	path := writeFile(t, providerLine+"\nmodel = \"gpt-5\"\r\n\n"+block)
-	if got := Check(path, 8787); got.Ownership != "legacy_candidate" || got.RestoreAction != "remove_legacy" {
+	if got := Check(path, 8787); got.Ownership != "legacy_candidate" || !offered(got, "remove_legacy") {
 		t.Fatalf("old mixed-EOL Switcher entry was not recognized: %+v", got)
 	}
 	if err := UninstallLegacy(path); err != nil {

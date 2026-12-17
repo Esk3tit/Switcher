@@ -969,12 +969,12 @@ func handBackConfirmation(on: Bool, host: String?) -> NSAlert {
     let only = "Only this Mac's Switcher changes" + (host.map { "; \($0)'s Switcher stays as it is" } ?? "") + "."
     if on {
         alert.messageText = "Hand this Mac's tools back to their providers?"
-        alert.informativeText = only + " Codex gets its previous provider back, Claude Desktop its settings, and this Mac stops sharing"
+        alert.informativeText = only + " Switcher removes its entry from Codex's config.toml and restores Claude Desktop's settings. This Mac stops sharing"
             + (host.map { " and stops using \($0)'s accounts" } ?? "")
-            + ". Claude Code and Codex keep a login of their own. Switcher then routes nothing and uses none of its accounts until you set it up again."
+            + ". Switcher then routes nothing and uses none of its accounts until you set it up again."
     } else {
         alert.messageText = "Set Switcher up again on this Mac?"
-        alert.informativeText = only + " Codex and Claude Desktop go through Switcher again and it uses its accounts again, as before the hand-back. Restart Claude Desktop afterwards."
+        alert.informativeText = only + " Switcher puts its entry back in Codex's config.toml if it was in use before hand-back. It reconnects Claude Desktop if previously connected and uses its accounts again. Restart Claude Desktop afterwards."
     }
     alert.addButton(withTitle: "Cancel")
     alert.addButton(withTitle: on ? "Hand back" : "Set up again")
@@ -4153,8 +4153,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             action: #selector(handBackItem(_:)), keyEquivalent: "")
         handBack.target = self
         handBack.toolTip = handedBack
-            ? "Route this Mac's tools through Switcher again"
-            : "Undo this Mac's Switcher setup so its tools use their providers directly, for example before removing Switcher. A paired host is not changed"
+            ? "Reverse the changes recorded during hand-back"
+            : "Undo this Mac's Switcher setup, for example before removing Switcher. A paired host is not changed"
         submenu.addItem(handBack)
         let item = NSMenuItem(title: "Advanced", action: nil, keyEquivalent: "")
         item.submenu = submenu
@@ -4177,7 +4177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             switch result {
             case .success:
                 self.menuActionMessage = ""
-                self.menuNote = on ? "Handed back. Restart Claude Desktop when you can" : "Switcher is set up again"
+                self.menuNote = on ? "Handed back. Restart Claude Desktop when you can" : "Hand-back is off"
             case .failure(let error):
                 self.menuActionMessage = on ? "Nothing was handed back" : "Set up again, with problems"
                 self.runtime.showError(on ? "Could not hand the tools back" : "Switcher set itself up again, except", error.localizedDescription)

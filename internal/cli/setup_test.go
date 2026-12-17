@@ -26,7 +26,7 @@ func TestSetupReportsAnOlderCodexEntry(t *testing.T) {
 		return `{"clients":[{"id":"codex","name":"Codex CLI","stage":"available","configuration":` + config + `}]}`
 	}
 
-	answer = row(`{"condition":"misconfigured","provider":"switcher","provider_known":true,"base_url":"http://127.0.0.1:8786/codex/v1","scope":"inspected_user_file","expected_url":"http://127.0.0.1:8787/codex/v1","ownership":"tracked","install_action":"update","restore_action":"restore","outdated":true}`)
+	answer = row(`{"condition":"misconfigured","provider":"switcher","provider_known":true,"base_url":"http://127.0.0.1:8786/codex/v1","scope":"inspected_user_file","expected_url":"http://127.0.0.1:8787/codex/v1","ownership":"tracked","offers":[{"action":"update","label":"Update Codex config","command":"switcher setup codex","outcome":{"condition":"ready"}},{"action":"restore","label":"Undo","command":"switcher setup codex --undo","outcome":{"condition":"missing"}}],"outdated":true}`)
 	code, out, errOut := run(t, srv.URL, "", "setup", "--json")
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut)
@@ -40,21 +40,22 @@ func TestSetupReportsAnOlderCodexEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := got.Clients[0].Configuration
-	for key, want := range map[string]any{"condition": "misconfigured", "scope": "inspected_user_file", "install_action": "update", "restore_action": "restore",
+	for key, want := range map[string]any{"condition": "misconfigured", "scope": "inspected_user_file",
 		"ownership": "tracked", "expected_url": "http://127.0.0.1:8787/codex/v1", "outdated": true} {
 		if config[key] != want {
 			t.Fatalf("%s = %v, want %v in %s", key, config[key], want, out)
 		}
 	}
-	// The table states facts, with the address in the file; the actions are
-	// in the --json status, not in the table.
+	if offers := config["offers"].([]any); len(offers) != 2 || offers[0].(map[string]any)["outcome"].(map[string]any)["condition"] != "ready" {
+		t.Fatalf("offers: %v", offers)
+	}
 	if _, out, _ = run(t, srv.URL, "", "setup"); !strings.Contains(out, "needs update") || !strings.Contains(out, "Codex asks for its own login") ||
-		!strings.Contains(out, "selects Switcher (http://127.0.0.1:8786/codex/v1)") || strings.Contains(out, "offers") || strings.Contains(out, "switcher setup") {
+		!strings.Contains(out, "selects Switcher (http://127.0.0.1:8786/codex/v1)") || !strings.Contains(out, "offers: switcher setup codex (Update Codex config), switcher setup codex --undo (Undo)") {
 		t.Fatalf("table:\n%s", out)
 	}
 
-	answer = row(`{"condition":"misconfigured","provider":"switcher","provider_known":true,"ownership":"legacy_candidate","restore_action":"remove_legacy","outdated":true}`)
-	if _, out, _ = run(t, srv.URL, "", "setup"); !strings.Contains(out, "with no [model_providers.switcher] table") || strings.Contains(out, "offers") {
+	answer = row(`{"condition":"misconfigured","provider":"switcher","provider_known":true,"ownership":"legacy_candidate","offers":[{"action":"remove_legacy","command":"switcher setup codex --remove-legacy","label":"Remove legacy entry"}],"outdated":true}`)
+	if _, out, _ = run(t, srv.URL, "", "setup"); !strings.Contains(out, "with no [model_providers.switcher] table") || !strings.Contains(out, "offers: switcher setup codex --remove-legacy") {
 		t.Fatalf("legacy table:\n%s", out)
 	}
 
@@ -77,8 +78,24 @@ func TestSetupReportsAnOlderCodexEntry(t *testing.T) {
 		t.Fatalf("multiline table:\n%s", out)
 	}
 
-	answer = row(`{"condition":"ready","ownership":"tracked","restore_action":"restore"}`)
+	answer = row(`{"condition":"ready","ownership":"tracked","offers":[{"action":"restore"}]}`)
 	if _, out, _ = run(t, srv.URL, "", "setup", "--json"); strings.Contains(out, "outdated") {
 		t.Fatalf("a current entry reported as outdated: %s", out)
+	}
+}
+
+func TestSetupRejectsCombinedActionsBeforeDispatch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Errorf("dispatched %s", r.URL.Path) }))
+	defer srv.Close()
+	flags := []string{"--test", "--undo", "--remove-legacy", "--reselect"}
+	for i, a := range flags {
+		for j, b := range flags {
+			if i == j {
+				continue
+			}
+			if code, _, e := run(t, srv.URL, "", "setup", "codex", a, b, "--json"); code != exitUsage {
+				t.Errorf("%s %s: %d %s", a, b, code, e)
+			}
+		}
 	}
 }

@@ -71,19 +71,19 @@ func Install(path string) error { return InstallAt(path, 8787) }
 
 // InstallAt configures the given listener, but never silently takes over a
 // selection the user changed after an earlier Switcher installation.
-func InstallAt(path string, port int) error { return installAt(path, port, false) }
+func InstallAt(path string, port int) error { return execute(path, port, install) }
 
 // Uninstall restores the recorded provider selection when ownership is
 // tracked. An untracked legacy block requires UninstallLegacy explicitly.
-func Uninstall(path string) error { return uninstallAt(path, false) }
+func Uninstall(path string) error { return execute(path, 0, restore) }
 
 // UninstallLegacy removes a recognized older Switcher block. Its former
 // provider selection cannot be recovered from a legacy configuration.
-func UninstallLegacy(path string) error { return uninstallAt(path, true) }
+func UninstallLegacy(path string) error { return execute(path, 0, removeLegacy) }
 
 // ReselectAt explicitly makes Switcher active after a user chose another
 // provider. Ordinary InstallAt never takes over that selection silently.
-func ReselectAt(path string, port int) error { return installAt(path, port, true) }
+func ReselectAt(path string, port int) error { return execute(path, port, reselect) }
 
 // Recover is Check for a caller about to undo the setup: it looks past an
 // interrupted change at what the file now holds. It drops a record whose
@@ -99,21 +99,40 @@ func templateForPort(template string, port int) string {
 
 // Status inspects a user file, not a native Codex login or live request.
 type Status struct {
+	Outcome
+	Offers  []Offer `json:"offers,omitzero"`
+	Refusal string  `json:"refusal,omitempty"`
+}
+
+// Offer describes one verified action. Outcome contains the target file
+// and record facts, without recursively predicting another set of offers.
+type Offer struct {
+	Action      string  `json:"action"`
+	Label       string  `json:"label"`
+	Route       string  `json:"route"`
+	Command     string  `json:"command"`
+	FileChanged bool    `json:"file_changed"`
+	Outcome     Outcome `json:"outcome"`
+}
+
+// Outcome is the observable configuration after an edit. Only the server
+// fills HandedBack, when composing the offers with its own policy.
+type Outcome struct {
+	HandedBack       bool   `json:"handed_back,omitempty"`
 	Condition        string `json:"condition"`
-	ExpectedURL      string `json:"expected_url"`
+	ExpectedURL      string `json:"expected_url,omitempty"`
 	Ownership        string `json:"ownership,omitempty"`
-	InstallAction    string `json:"install_action,omitempty"`
-	RestoreAction    string `json:"restore_action,omitempty"`
 	PendingOperation string `json:"pending_operation,omitempty"`
 	// Outdated reports an entry an older Switcher wrote, which makes Codex
 	// ask for its own login (requires_openai_auth = true). Setting Codex up
 	// again replaces it; Codex and tools that run it, such as T3 Code, then
 	// need a restart.
 	Outdated bool `json:"outdated,omitempty"`
-	// Provider is the model_provider config.toml selects, as read from the
-	// file; empty when it has none (Codex then uses OpenAI) or cannot be
-	// read.
-	Provider string `json:"provider,omitempty"`
+	// Presence is separate from the value: an empty string is a
+	// selection, and a table can exist without a base_url.
+	ProviderPresent bool   `json:"provider_present,omitempty"`
+	TablePresent    bool   `json:"table_present,omitempty"`
+	Provider        string `json:"provider,omitempty"`
 	// ProviderKnown says the whole file parsed, so Provider is what it
 	// selects; false means it could not be read as TOML and the selection
 	// is unknown, which is not the same as no model_provider line.
@@ -208,17 +227,21 @@ func Selection(status Status) string {
 		return ""
 	case status.Provider == providerID && status.BaseURL != "":
 		return fmt.Sprintf("Codex's config.toml selects Switcher (%s).", status.BaseURL)
+	case status.Provider == providerID && status.TablePresent:
+		return "Codex's config.toml selects Switcher, with no non-empty base_url in its table."
 	case status.Provider == providerID:
 		return "Codex's config.toml selects Switcher, with no [model_providers.switcher] table."
-	case status.Provider != "":
+	case status.ProviderPresent || status.Provider != "":
 		return fmt.Sprintf("Codex's config.toml selects %q.", status.Provider)
 	}
 	return "Codex's config.toml has no model_provider line."
 }
 
-// Check is read-only. Interrupted transitions are reported as pending until
-// a later explicit InstallAt or Uninstall reconciles the journal.
-func Check(path string, port int) Status { return checkAt(path, port) }
+// Check plans the available actions in memory without changing the file or record.
+func Check(path string, port int) Status {
+	st, _ := checkAt(path, port)
+	return st
+}
 
 func validateTOML(raw []byte) error {
 	var config map[string]any

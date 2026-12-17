@@ -165,7 +165,8 @@ func TestCodexMessagesStateFactsOnly(t *testing.T) {
 				if command[0] == "setup" && len(command) == 1 {
 					for _, line := range strings.Split(out, "\n") {
 						if strings.HasPrefix(line, "Codex CLI") {
-							check(t, "the status table", line)
+							facts, _, _ := strings.Cut(line, "offers: ")
+							check(t, "the status table", facts)
 						}
 					}
 				} else {

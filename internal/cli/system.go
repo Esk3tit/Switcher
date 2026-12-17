@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"switcher/internal/codexcfg"
 )
 
 // Settings the command line may change. Network access and the dashboard
@@ -76,6 +79,18 @@ func runSetup(c *ctx, args []string) error {
 	if err != nil {
 		return err
 	}
+	actions := 0
+	for _, enabled := range []bool{*undo, *test, *reselect, *legacy} {
+		if enabled {
+			actions++
+		}
+	}
+	if actions > 1 {
+		return usagef("choose just one of --undo, --test, --reselect and --remove-legacy")
+	}
+	if actions != 0 && len(pos) == 0 {
+		return usagef("Codex actions require setup codex")
+	}
 	if len(pos) == 1 {
 		if pos[0] != "codex" {
 			return usagef("only codex is configured by Switcher; Claude Code switches its own login with: switcher use <account>")
@@ -94,22 +109,24 @@ func runSetup(c *ctx, args []string) error {
 			// An older Switcher's Codex setup, left beside the current one.
 			path = "/api/cli-setup/codex/remove-legacy"
 		}
-		var answer map[string]any
+		var answer json.RawMessage
 		if err := c.cl.call(http.MethodPost, path, nil, &answer); err != nil {
 			return err
 		}
-		// What the file selects now, as Switcher read it back.
-		codex, _ := answer["codex"].(map[string]any)
-		provider, _ := codex["provider"].(string)
-		known, _ := codex["provider_known"].(bool)
-		url, _ := codex["base_url"].(string)
-		human := codexSelection(known, provider, url)
+		var result struct {
+			Codex   codexcfg.Status `json:"codex"`
+			Outcome string          `json:"outcome"`
+		}
+		if err := json.Unmarshal(answer, &result); err != nil {
+			return err
+		}
+		human := codexcfg.Selection(result.Codex)
 		if *legacy || *undo {
 			human = strings.TrimSpace("Switcher's entry is gone. " + human)
 		} else if *test {
 			// One real request through Switcher's Codex route; the Codex CLI
 			// itself is not run.
-			outcome, _ := answer["outcome"].(string)
+			outcome := result.Outcome
 			if outcome != "success" {
 				return fmt.Errorf("the Switcher route test did not succeed (%s)", strings.ReplaceAll(orDefault(outcome, "unknown"), "_", " "))
 			}
@@ -128,19 +145,8 @@ func runSetup(c *ctx, args []string) error {
 			Stage         string `json:"stage"`
 			NextStep      string `json:"next_step,omitempty"`
 			Configuration struct {
-				Condition        string `json:"condition"`
-				Scope            string `json:"scope,omitempty"`
-				ExpectedURL      string `json:"expected_url,omitempty"`
-				Ownership        string `json:"ownership,omitempty"`
-				InstallAction    string `json:"install_action,omitempty"`
-				RestoreAction    string `json:"restore_action,omitempty"`
-				PendingOperation string `json:"pending_operation,omitempty"`
-				Outdated         bool   `json:"outdated,omitempty"`
-				Provider         string `json:"provider,omitempty"`
-				ProviderKnown    bool   `json:"provider_known,omitempty"`
-				BaseURL          string `json:"base_url,omitempty"`
-				Line             int    `json:"line,omitempty"`
-				HandedBack       bool   `json:"handed_back,omitempty"`
+				codexcfg.Status
+				Scope string `json:"scope,omitempty"`
 			} `json:"configuration"`
 		} `json:"clients"`
 	}
@@ -157,9 +163,8 @@ func runSetup(c *ctx, args []string) error {
 		if state == "" || state == "not_checked" {
 			state = client.Stage
 		}
+		var offers string
 		if client.ID == "codex" {
-			// Facts only. What can be done next is in the --json status
-			// (install_action, restore_action, pending_operation).
 			config := client.Configuration
 			var facts []string
 			if config.Outdated && state == "misconfigured" {
@@ -172,35 +177,28 @@ func runSetup(c *ctx, args []string) error {
 			if config.PendingOperation != "" {
 				facts = append(facts, "an interrupted "+map[string]string{"install": "setup", "update": "update", "reselect": "reselect", "restore": "undo"}[config.PendingOperation]+" is on record")
 			}
-			if selection := codexSelection(config.ProviderKnown, config.Provider, config.BaseURL); selection != "" {
+			if selection := codexcfg.Selection(config.Status); selection != "" {
 				facts = append(facts, strings.TrimSuffix(strings.TrimPrefix(selection, "Codex's config.toml "), "."))
 			}
 			if config.HandedBack {
 				facts = append(facts, "Switcher is handed back, so it does not point Codex at itself")
 			}
+			if config.Refusal != "" {
+				facts = append(facts, config.Refusal)
+			}
 			client.NextStep = strings.Join(facts, "; ")
+			var commands []string
+			for _, offer := range config.Offers {
+				commands = append(commands, offer.Command+" ("+offer.Label+")")
+			}
+			if len(commands) > 0 {
+				offers = "offers: " + strings.Join(commands, ", ")
+			}
 		}
-		rows = append(rows, []string{client.Name, strings.ReplaceAll(state, "_", " "), client.NextStep})
+		rows = append(rows, []string{client.Name, strings.ReplaceAll(state, "_", " "), client.NextStep, offers})
 	}
 	fmt.Fprintln(c.out, table(rows))
 	return nil
-}
-
-// codexSelection says which provider Codex's config.toml selects, as read
-// back from a file that parsed, with the address in the file; empty when
-// the file did not parse and the selection is unknown.
-func codexSelection(known bool, provider, url string) string {
-	switch {
-	case !known:
-		return ""
-	case provider == "switcher" && url != "":
-		return "Codex's config.toml selects Switcher (" + url + ")."
-	case provider == "switcher":
-		return "Codex's config.toml selects Switcher, with no [model_providers.switcher] table."
-	case provider == "":
-		return "Codex's config.toml has no model_provider line."
-	}
-	return fmt.Sprintf("Codex's config.toml selects %q.", provider)
 }
 
 func runStart(c *ctx, args []string) error {

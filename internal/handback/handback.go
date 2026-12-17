@@ -109,6 +109,7 @@ type Status struct {
 	// Incomplete marks a hand-back that stopped halfway, for example when
 	// Switcher quit during it. Handing back again finishes it.
 	Incomplete bool   `json:"incomplete,omitempty"`
+	AlreadyOff bool   `json:"already_off,omitempty"`
 	Steps      []Step `json:"steps"`
 }
 
@@ -138,7 +139,7 @@ var errLoginKept = errors.New("Claude Code keeps its login")
 type Manager struct {
 	path string
 	deps Deps
-	busy sync.Mutex
+	busy sync.RWMutex
 	mu   sync.Mutex
 	rec  *record
 	last []Step
@@ -166,6 +167,17 @@ func (m *Manager) apply(on bool) {
 	if m.deps.Desktop != nil {
 		m.deps.Desktop.SetPassthrough(on)
 	}
+}
+
+// WithStableSetup serializes external config checks and edits with both
+// hand-back transitions. The manager's own reversal already holds busy.
+func (m *Manager) WithStableSetup(fn func()) bool {
+	if !m.busy.TryRLock() {
+		return false
+	}
+	defer m.busy.RUnlock()
+	fn()
+	return true
 }
 
 // Settle keeps a handed-back Switcher off sharing and its paired host.
@@ -452,7 +464,7 @@ func (m *Manager) handBackCodex(ctx context.Context, rec *record, checkpoint fun
 			}
 		}
 		if err := run(); err != nil {
-			return err
+			return codexConfigError(err, c.Check())
 		}
 		if inUse {
 			*undo = append(*undo, c.Install)
@@ -572,6 +584,12 @@ func (m *Manager) SetUp(ctx context.Context) (Status, error) {
 		return m.Status(), ErrBusy
 	}
 	defer m.busy.Unlock()
+	if !m.HandedBack() {
+		m.mu.Lock()
+		m.last = nil
+		m.mu.Unlock()
+		return Status{AlreadyOff: true, Steps: []Step{}}, nil
+	}
 	failed, err := m.setUp(ctx)
 	if err != nil {
 		return m.Status(), err

@@ -325,85 +325,54 @@ const escapeStart = source.indexOf('function escapeHTML(s) {');
 const escapeEnd = source.indexOf('\n// fmtRemaining', escapeStart);
 vm.runInContext(source.slice(escapeStart, escapeEnd) + '\n' + source.slice(cliSetupStart, cliSetupEnd) +
   '\nthis.cliSetupRowHTML = cliSetupRowHTML; this.codexDoneText = codexDoneText;', cliContext);
+const statuses = JSON.parse(readFileSync(new URL('../internal/server/testdata/codex_statuses.json', import.meta.url), 'utf8'));
 const codexEvidence = {
   id: 'codex', name: 'Codex CLI', capability: 'configure_user_file', stage: 'available',
-  configuration: { condition: 'ready', expected_url: 'http://127.0.0.1:9123/codex/v1',
-    ownership: 'tracked', restore_action: 'restore' },
-  accounts: { evidence: 'known', count: 2 },
+  configuration: statuses.ready, accounts: { evidence: 'known', count: 2 },
 };
-const configured = cliContext.cliSetupRowHTML(codexEvidence);
+const card = name => cliContext.cliSetupRowHTML({ ...codexEvidence, configuration: statuses[name] });
+const configured = card('ready');
 assert.match(configured, /Configured in inspected user file/);
 assert.match(configured, /2 Switcher accounts stored/);
 assert.match(configured, /Native login and request routing have not been tested/);
-assert.match(configured, /data-cli-action="restore">Restore previous setup/);
+assert.match(configured, /data-cli-action="restore">Undo/);
 assert.match(configured, /data-cli-action="test">Test Switcher route \(uses quota\)/);
 assert.match(configured, /Switcher route not tested; native CLI request not tested/);
-assert.doesNotMatch(configured, /Connected|data-cli-action="configure"/);
-const missingConfig = cliContext.cliSetupRowHTML({ ...codexEvidence,
-  configuration: { condition: 'missing', install_action: 'configure', provider_known: true } });
-assert.match(missingConfig, /No Switcher selection in inspected Codex config/);
-assert.match(missingConfig, /Codex’s config.toml has no entry for Switcher\. Codex’s config.toml has no model_provider line\./);
-assert.match(missingConfig, /data-cli-action="configure">Configure Codex/);
-assert.doesNotMatch(missingConfig, /backup/i);
-assert.doesNotMatch(missingConfig, /No config at inspected path|Create a Codex user config/);
-for (const condition of ['invalid', 'unreadable']) {
-  assert.doesNotMatch(cliContext.cliSetupRowHTML({ ...codexEvidence,
-    configuration: { condition } }), /data-cli-action="(configure|update|reselect|restore|remove-legacy)"/);
-}
-assert.match(cliContext.cliSetupRowHTML({ ...codexEvidence,
-  configuration: { condition: 'not_selected', ownership: 'tracked', install_action: 'reselect',
-    restore_action: 'restore' } }), /data-cli-action="reselect">Select Switcher again/);
-assert.match(cliContext.cliSetupRowHTML({ ...codexEvidence,
-  configuration: { condition: 'ready', ownership: 'legacy_candidate', restore_action: 'remove_legacy' } }),
-  /data-cli-action="remove-legacy">Remove legacy entry/);
+assert.doesNotMatch(configured, /Connected|data-cli-action="install"/);
+assert.match(card('no file'), /No Switcher selection in inspected Codex config/);
+assert.match(card('no file'), /Codex’s config.toml has no entry for Switcher\. Codex’s config.toml has no model_provider line\./);
+assert.match(card('no file'), /data-cli-action="install">Configure Codex/);
+assert.doesNotMatch(card('no file'), /backup|No config at inspected path|Create a Codex user config/i);
+assert.match(card('another provider beside the entry'), /data-cli-action="reselect">Select Switcher again/);
 const outdatedTracked = cliContext.cliSetupRowHTML({ ...codexEvidence,
-  configuration: { condition: 'misconfigured', ownership: 'tracked', install_action: 'update',
-    restore_action: 'restore', outdated: true } });
+  configuration: { ...statuses['wrong port'], outdated: true } });
 assert.match(outdatedTracked, /Switcher entry needs an update/);
 assert.match(outdatedTracked, /asks for its own login\. Codex and T3 Code read the entry when they start\./);
-assert.match(outdatedTracked, /data-cli-action="update">Update Codex config/);
-const outdatedLegacy = cliContext.cliSetupRowHTML({ ...codexEvidence,
-  configuration: { condition: 'misconfigured', ownership: 'legacy_candidate', restore_action: 'remove_legacy', outdated: true } });
+assert.match(outdatedTracked, /data-cli-action="install">Update Codex config/);
+const outdatedLegacy = card('older entry without a record');
 assert.match(outdatedLegacy, /asks for its own login\. Codex and T3 Code read the entry when they start\. This older Switcher entry has no recorded previous selection\./);
 assert.match(outdatedLegacy, /data-cli-action="remove-legacy">Remove legacy entry/);
-assert.doesNotMatch(outdatedLegacy, /data-cli-action="update"/);
-assert.match(cliContext.cliSetupRowHTML({ ...codexEvidence,
-  configuration: { condition: 'misconfigured', ownership: 'tracked', install_action: 'update', restore_action: 'restore' } }),
-  /Switcher entry differs from this server/);
-// An interrupted change and a refused one each say what happened; the
-// buttons, from the status, are the way on.
-const pendingRow = cliContext.cliSetupRowHTML({ ...codexEvidence,
-  configuration: { condition: 'pending', ownership: 'pending', pending_operation: 'reselect' } });
-assert.match(pendingRow, /An interrupted change is waiting/);
-assert.match(pendingRow, /An interrupted reselect is on record; checking did not touch the file\./);
-assert.match(pendingRow, /data-cli-action="reselect">Resume Codex change/);
-assert.doesNotMatch(pendingRow, /Config status unknown/);
-const conflictRow = cliContext.cliSetupRowHTML({ ...codexEvidence,
-  configuration: { condition: 'conflict', ownership: 'conflict' } });
-assert.match(conflictRow, /Switcher cannot edit this config safely/);
-assert.match(conflictRow, /not as Switcher wrote them, or the file has a form Switcher does not edit\. Switcher changed nothing\.</);
-assert.doesNotMatch(conflictRow, /Config status unknown|data-cli-action="(configure|update|reselect|restore)"/);
-const movedOn = cliContext.cliSetupRowHTML({ ...codexEvidence,
-  configuration: { condition: 'not_selected', ownership: 'tracked', install_action: 'reselect', restore_action: 'restore' } });
-assert.match(movedOn, /Switcher’s entry is in the file and is not selected\./);
-assert.match(cliContext.cliSetupRowHTML({ ...codexEvidence,
-  configuration: { condition: 'other_provider', ownership: 'none', install_action: 'configure', provider: 'openai', provider_known: true } }),
-  /Switcher is not in the file\. Codex’s config.toml selects &quot;openai&quot;\./);
-// An interrupted undo says what the file selects now, read back, and
-// promises nothing about what Resume will do.
-const pendingUndo = cliContext.cliSetupRowHTML({ ...codexEvidence,
-  configuration: { condition: 'pending', ownership: 'pending', pending_operation: 'restore', provider: 'ollama', provider_known: true } });
-assert.match(pendingUndo, /An interrupted undo is on record; checking did not touch the file\. Codex’s config.toml selects &quot;ollama&quot;\./);
-assert.doesNotMatch(pendingUndo, /changes nothing|previous provider back|Resume finishes/);
-assert.match(pendingUndo, /data-cli-action="restore">Resume Codex change/);
-assert.match(cliContext.cliSetupRowHTML({ ...codexEvidence,
-  configuration: { condition: 'pending', ownership: 'pending', pending_operation: 'install' } }), /An interrupted setup is on record/);
-// Only an offered action is recommended: without a provider line there is
-// no reselect.
-const noLine = cliContext.cliSetupRowHTML({ ...codexEvidence,
-  configuration: { condition: 'not_selected', ownership: 'tracked', restore_action: 'restore', provider_known: true } });
-assert.doesNotMatch(noLine, /Select Switcher again|data-cli-action="reselect"/);
-assert.match(noLine, /Switcher’s entry is in the file and is not selected\. Codex’s config.toml has no model_provider line\./);
+assert.doesNotMatch(outdatedLegacy, /data-cli-action="install"/);
+assert.match(card('wrong port'), /Switcher entry differs from this server/);
+assert.match(card('pending reselect'), /An interrupted reselect is on record/);
+assert.match(card('pending reselect'), /data-cli-action="reselect">Resume Codex change/);
+assert.match(card('pending undo'), /data-cli-action="restore">Undo/);
+assert.match(card('entry edited'), /Switcher cannot edit this config safely/);
+assert.match(card('entry edited'), /not as Switcher wrote them, or the file has a form Switcher does not edit/);
+assert.match(card('openai'), /Switcher is not in the file\. Codex’s config.toml selects &quot;openai&quot;\./);
+const stopped = card('interrupted undo, user picked ollama');
+assert.match(stopped, /An interrupted undo is on record.*selects &quot;ollama&quot;/);
+assert.doesNotMatch(stopped, /Resume|previous provider back|Select Switcher again/);
+assert.match(card('stop without entry'), /data-cli-action="restore">Clear interrupted change/);
+assert.match(card('provider line deleted'), /data-cli-action="restore">Undo/);
+assert.doesNotMatch(card('provider line deleted'), /Select Switcher again|data-cli-action="reselect"/);
+assert.match(card('provider line deleted'), /Switcher’s entry is in the file and is not selected\. Codex’s config.toml has no model_provider line\./);
+assert.match(card('no address'), /no non-empty base_url/);
+assert.match(card('empty provider'), /selects &quot;&quot;/);
+for (const name of ['inline', 'large']) {
+  assert.ok(statuses[name].refusal && card(name).includes(statuses[name].refusal));
+  assert.doesNotMatch(card(name), /Configure Codex/);
+}
 // Three quote marks in a row are named with their line, and no action is
 // offered past them.
 const tripleQuotes = cliContext.cliSetupRowHTML({ ...codexEvidence,
@@ -437,7 +406,7 @@ const unparsed = cliContext.cliSetupRowHTML({ ...codexEvidence,
   configuration: { condition: 'invalid', ownership: 'none', provider: 'openai' } });
 assert.doesNotMatch(unparsed, /selects|model_provider line/);
 // Handed back: the card says so, and Configure is not offered (the server
-// leaves install_action out).
+// filters the offers).
 const handedBack = cliContext.cliSetupRowHTML({ ...codexEvidence,
   configuration: { condition: 'other_provider', ownership: 'none', provider: 'openai', provider_known: true, handed_back: true } });
 assert.match(handedBack, /Switcher is handed back, and while it is, it does not point Codex at itself\./);
@@ -453,21 +422,21 @@ const factsOnly = (text, where) => {
   for (const rule of forbidden) assert.doesNotMatch(text, rule, `${where} names a next step: ${text}`);
 };
 const conditions = ['ready', 'missing', 'unreadable', 'invalid', 'not_selected', 'other_provider',
-  'misconfigured', 'pending', 'conflict', 'triple_quotes', 'unknown'];
+  'misconfigured', 'pending', 'stop_once', 'busy', 'conflict', 'triple_quotes', 'unknown'];
 for (const condition of conditions) {
   for (const ownership of ['none', 'tracked', 'legacy_candidate', 'pending', 'conflict']) {
     for (const pending of ['', 'install', 'update', 'reselect', 'restore']) {
-      for (const [install, restore] of [['', ''], ['configure', ''], ['update', 'restore'], ['reselect', 'restore'], ['', 'remove_legacy']]) {
+      for (const { offers } of [statuses.ready, statuses['openai'], statuses['another provider beside the entry'],
+        statuses['wrong port'], statuses['older entry without a record'], statuses.invalid]) {
         for (const outdated of [false, true]) {
           for (const provider of ['', 'switcher', 'openai']) {
             for (const handed_back of [false, true]) {
               const html = cliContext.cliSetupRowHTML({ ...codexEvidence, configuration: {
-                condition, ownership, pending_operation: pending || undefined, install_action: install || undefined,
-                restore_action: restore || undefined, outdated, provider: provider || undefined, line: 3,
+                condition, ownership, pending_operation: pending || undefined, offers, outdated, provider: provider || undefined, line: 3,
                 provider_known: condition !== 'invalid', base_url: provider === 'switcher' ? 'http://127.0.0.1:9123/codex/v1' : undefined,
                 handed_back, expected_url: 'http://127.0.0.1:9123/codex/v1' } });
               const text = html.replace(/<button[^>]*>[^<]*<\/button>/g, '').replace(/<[^>]+>/g, ' ');
-              factsOnly(text, `${condition}/${ownership}/${pending}/${install}/${restore}/${outdated}/${provider}/${handed_back}`);
+              factsOnly(text, `${condition}/${ownership}/${pending}/${offers.length}/${outdated}/${provider}/${handed_back}`);
             }
           }
         }
@@ -482,16 +451,60 @@ for (const route of ['install', 'reselect', 'restore', 'remove-legacy']) {
     }
   }
 }
-// The Codex route test's outcomes, by their own name: the map is the one
-// with the route test's outcomes, and every one of its texts is checked.
-const outcomesStart = source.indexOf('const codexRouteOutcomes = {');
-assert.equal(source.indexOf('const codexRouteOutcomes = {', outcomesStart + 1), -1, 'one Codex route-test map');
-const outcomesEnd = source.indexOf('};', outcomesStart);
-assert.ok(outcomesStart > 0 && outcomesEnd > outcomesStart);
-const routeOutcomes = [...source.slice(outcomesStart, outcomesEnd).matchAll(/(\w+):\s*'([^']*)'/g)];
-assert.deepEqual(routeOutcomes.map(([, key]) => key).filter(key => ['success', 'no_active_account', 'handed_back'].includes(key)),
-  ['success', 'no_active_account', 'handed_back'], 'the guard reads the Codex route-test map');
-for (const [, key, text] of routeOutcomes) factsOnly(text, `route test ${key}`);
+// Wire the actual delegated handler. Dispatch every button produced from
+// the Go fixtures, and return a different selection to catch toasts that
+// trust a prediction instead of the read-back.
+const listeners = {}, calls = [], notices = [];
+let result, allowLegacy = true;
+const elements = {};
+const setupPage = { querySelector(id) {
+  return elements[id] ||= { addEventListener(event, fn) { listeners[id + event] = fn; } };
+} };
+cliContext.api = async (path, opts) => {
+  calls.push([path, opts?.method || 'GET']);
+  return opts ? result : { clients: [codexEvidence] };
+};
+cliContext.toast = text => notices.push(text);
+cliContext.confirmDialog = async () => allowLegacy;
+cliContext.bindCLISetup(setupPage);
+await listeners['#codex-setup-checkclick']();
+assert.ok(elements['#cli-setup-list'].innerHTML.includes(configured));
+async function dispatch(route, response) {
+  result = response;
+  calls.length = notices.length = 0;
+  const button = { dataset: { cliAction: route }, disabled: false };
+  await listeners['#cli-setup-listclick']({ target: { closest: () => button } });
+  assert.equal(button.disabled, false);
+}
+for (const [name, config] of Object.entries(statuses)) {
+  const html = card(name);
+  factsOnly(html.replace(/<button[^>]*>[^<]*<\/button>/g, '').replace(/<[^>]+>/g, ' '), name);
+  if (config.condition === 'stop_once') assert.doesNotMatch(html, /data-cli-action="test"/);
+  const buttons = [...html.matchAll(/data-cli-action="([^"]+)">([^<]+)/g)]
+    .filter(([, route]) => route !== 'test').map(([, route, label]) => [route, label]);
+  assert.deepEqual(buttons, config.offers.map(o => [o.route, o.label]), name);
+  for (const [route] of buttons) {
+    await dispatch(route, { codex: { provider_known: true, provider: 'read-back' } });
+    assert.deepEqual(calls, [['/api/cli-setup/codex/' + route, 'POST'], ['/api/cli-setup', 'GET']]);
+    assert.equal(notices.length, 1);
+    assert.match(notices[0], /selects "read-back"/);
+    factsOnly(notices[0], name);
+  }
+}
+allowLegacy = false;
+await dispatch('remove-legacy', {});
+assert.deepEqual(calls, []);
+for (const outcome of ['success', 'no_active_account', 'handed_back', 'quota_or_rate_limit',
+  'upstream_unauthorized', 'model_or_request_rejected', 'selection_changed', 'timeout_or_cancelled', 'unknown']) {
+  await dispatch('test', { outcome });
+  assert.deepEqual(calls, [['/api/cli-setup/codex/test', 'POST'], ['/api/cli-setup', 'GET']]);
+  assert.equal(notices.length, 1);
+  factsOnly(notices[0], outcome);
+  if (outcome === 'handed_back') {
+    assert.match(notices[0], /handed back/);
+    assert.doesNotMatch(notices[0], /OpenAI|previous provider/);
+  }
+}
 const informationalClient = {
   id: 'claude-code', name: 'Claude Code', capability: 'information_only',
   stage: 'protocol_validation_pending', configuration: { condition: 'not_checked' },

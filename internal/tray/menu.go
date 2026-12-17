@@ -150,11 +150,11 @@ func Build(st State, status Status, now time.Time) []Item {
 	title := "Hand back to the providers on this computer"
 	if st.HandedBack {
 		items = append(items, Item{Title: "✓ " + title, Tooltip: "Set Switcher up again on this computer",
-			Children: []Item{label(only), label("Your tools go through Switcher again"), {Action: "hand-back:off", Title: "Set up again now"}}})
+			Children: []Item{label(only), label("Reverses the changes recorded during hand-back"), {Action: "hand-back:off", Title: "Set up again now"}}})
 	} else {
 		items = append(items, Item{Title: title,
-			Tooltip:  "Undo Switcher's setup so this computer's tools talk to their providers directly, for example before removing Switcher",
-			Children: []Item{label(only), label("Your tools will use their providers directly"), {Action: "hand-back:on", Title: "Hand back now"}}})
+			Tooltip:  "Undo Switcher's setup on this computer, for example before removing Switcher",
+			Children: []Item{label(only), label("Removes Switcher's entry from Codex's config.toml"), {Action: "hand-back:on", Title: "Hand back now"}}})
 	}
 	if a := st.Autostart; a != nil && a.Supported {
 		items = append(items, Item{Action: "autostart", Title: "Start at login", Checkable: true, Checked: a.Enabled})

@@ -172,7 +172,7 @@ func TestHandedBackCodexIsNotOfferedOrConfigured(t *testing.T) {
 		t.Fatalf("hand back: %d %s %s", code, out, errOut)
 	}
 	config := codexConfiguration(t, url)
-	if config["install_action"] != nil || config["handed_back"] != true {
+	if len(config["offers"].([]any)) != 0 || config["handed_back"] != true {
 		t.Fatalf("status while handed back: %v", config)
 	}
 	before, _ := os.ReadFile(path)

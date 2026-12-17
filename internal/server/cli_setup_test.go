@@ -80,7 +80,7 @@ func TestCLISetupReportsInspectedConfigAndStoredAccountsSeparately(t *testing.T)
 	} {
 		client := byID[id]
 		if client.ReasonCode != reason || client.NextStep == "" || client.Capability != "information_only" ||
-			client.Configuration.Condition != "not_checked" || client.Configuration.InstallAction != "" {
+			client.Configuration.Condition != "not_checked" || len(client.Configuration.Offers) != 0 {
 			t.Fatalf("%s claimed unsupported CLI setup: %+v", id, client)
 		}
 	}
@@ -283,11 +283,11 @@ func TestCLISetupUpdatesAnOlderCodexEntry(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Codex["condition"] != "misconfigured" || body.Codex["install_action"] != "update" || body.Codex["outdated"] != true {
+	if body.Codex["condition"] != "misconfigured" || !hasAction(body.Codex, "update") || body.Codex["outdated"] != true {
 		t.Fatalf("older entry status: %v", body.Codex)
 	}
 	for _, client := range body.Clients {
-		if client.ID == "codex" && (client.Configuration["outdated"] != true || client.Configuration["install_action"] != "update") {
+		if client.ID == "codex" && (client.Configuration["outdated"] != true || !hasAction(client.Configuration, "update")) {
 			t.Fatalf("Codex client row: %v", client.Configuration)
 		}
 	}
@@ -306,4 +306,14 @@ func TestCLISetupUpdatesAnOlderCodexEntry(t *testing.T) {
 	if !bytes.Contains(raw, []byte("requires_openai_auth = false")) || bytes.Contains(raw, []byte("requires_openai_auth = true")) {
 		t.Fatalf("config after update:\n%s", raw)
 	}
+}
+
+func hasAction(config map[string]any, action string) bool {
+	offers, _ := config["offers"].([]any)
+	for _, item := range offers {
+		if item.(map[string]any)["action"] == action {
+			return true
+		}
+	}
+	return false
 }

@@ -73,7 +73,7 @@ func TestCLIFollowsWhatCodexStatusOffers(t *testing.T) {
 			config = c.Configuration
 		}
 	}
-	if config["condition"] != "not_selected" || config["install_action"] != nil || config["restore_action"] != "restore" {
+	if config["condition"] != "not_selected" || !hasAction(config, "restore") || len(config["offers"].([]any)) != 1 {
 		t.Fatalf("status without a provider line: %v", config)
 	}
 	if code, _, _ := runCLI(t, srv.URL, "setup", "codex", "--reselect", "--json"); code == 0 {

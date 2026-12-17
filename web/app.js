@@ -3194,9 +3194,10 @@ function codexSelectionText(config) {
   if (!config?.provider_known) return '';
   if (config.provider === 'switcher') {
     return config.base_url ? `Codex’s config.toml selects Switcher (${config.base_url}).`
-      : 'Codex’s config.toml selects Switcher, with no [model_providers.switcher] table.';
+      : config.table_present ? 'Codex’s config.toml selects Switcher, with no non-empty base_url in its table.'
+        : 'Codex’s config.toml selects Switcher, with no [model_providers.switcher] table.';
   }
-  if (config.provider) return `Codex’s config.toml selects "${config.provider}".`;
+  if (config.provider_present || config.provider) return `Codex’s config.toml selects ${JSON.stringify(config.provider || '')}.`;
   return 'Codex’s config.toml has no model_provider line.';
 }
 
@@ -3224,6 +3225,8 @@ function cliSetupRowHTML(client) {
     other_provider: 'Another provider selected in file',
     misconfigured: 'Switcher entry differs from this server',
     pending: 'An interrupted change is waiting',
+    stop_once: 'Config changed after an interruption',
+    busy: 'Setup in progress',
     conflict: 'Switcher cannot edit this config safely',
     triple_quotes: 'Config has three quote marks in a row',
   };
@@ -3266,7 +3269,7 @@ function cliSetupRowHTML(client) {
     const config = client.configuration;
     const operations = { install: 'setup', update: 'update', reselect: 'reselect', restore: 'undo' };
     if (condition === 'ready') {
-      detail = `Codex’s config.toml points Codex to ${config.expected_url}. Native login and request routing have not been tested.`;
+      detail = `Codex’s config.toml points Codex to ${config.base_url}. Native login and request routing have not been tested.`;
     } else if (condition === 'invalid') {
       detail = 'Codex’s config.toml is not valid TOML. Switcher changed nothing.';
     } else if (condition === 'unreadable') {
@@ -3286,6 +3289,11 @@ function cliSetupRowHTML(client) {
         ? `Switcher’s entry in the file points to ${config.base_url}, not to this Switcher (${config.expected_url}).`
         : config.provider_known ? 'Switcher has no entry in the file.'
           : `Switcher’s entry in the file does not point to this Switcher (${config.expected_url}).`;
+    } else if (condition === 'busy') {
+      detail = '';
+    } else if (condition === 'stop_once') {
+      detail = `An interrupted ${operations[config.pending_operation] || 'change'} is on record. ` +
+        (config.table_present ? 'Switcher’s entry is still in the file.' : 'Switcher’s entry is no longer in the file.');
     } else if (condition === 'pending') {
       detail = `An interrupted ${operations[config.pending_operation] || 'change'} is on record; checking did not touch the file.`;
     } else if (condition === 'conflict') {
@@ -3304,24 +3312,11 @@ function cliSetupRowHTML(client) {
       const selection = codexSelectionText(config);
       if (selection) detail += ` ${selection}`;
     }
-    const actionLabels = {
-      configure: 'Configure Codex', update: 'Update Codex config',
-      reselect: 'Select Switcher again',
-    };
-    const installAction = client.configuration.install_action;
-    if (actionLabels[installAction]) {
-      actions.push(`<button type="button" data-cli-action="${installAction}">${actionLabels[installAction]}</button>`);
+    if (config.refusal) detail += ` ${config.refusal}`;
+    for (const offer of config.offers || []) {
+      actions.push(`<button type="button" data-cli-action="${escapeHTML(offer.route)}">${escapeHTML(offer.label)}</button>`);
     }
-    if (condition === 'pending') {
-      const resumeAction = client.configuration.pending_operation === 'restore' ? 'restore'
-        : client.configuration.pending_operation === 'reselect' ? 'reselect' : 'install';
-      actions.push(`<button type="button" data-cli-action="${resumeAction}">Resume Codex change</button>`);
-    } else if (client.configuration.restore_action === 'restore') {
-      actions.push('<button type="button" data-cli-action="restore">Restore previous setup</button>');
-    } else if (client.configuration.restore_action === 'remove_legacy') {
-      actions.push('<button type="button" data-cli-action="remove-legacy">Remove legacy entry</button>');
-    }
-    if (client.accounts?.evidence === 'known' && client.accounts.count > 0) {
+    if (!config.handed_back && !['busy', 'stop_once'].includes(condition) && client.accounts?.evidence === 'known' && client.accounts.count > 0) {
       actions.push('<button type="button" data-cli-action="test">Test Switcher route (uses quota)</button>');
     }
   }
@@ -3334,6 +3329,66 @@ function cliSetupRowHTML(client) {
       </details></div>
     ${actions.length ? `<div class="cli-setup-actions">${actions.join('')}</div>` : ''}
   </div>`;
+}
+
+function bindCLISetup(settingsPage) {
+  const setupList = settingsPage.querySelector('#cli-setup-list');
+  const setupAnnouncer = settingsPage.querySelector('#cli-setup-announcer');
+  const setupStatus = settingsPage.querySelector('#cli-setup-status');
+  async function checkCLISetup() {
+    try {
+      const { clients } = await api('/api/cli-setup');
+      if (!Array.isArray(clients)) throw new Error('This Switcher server cannot inspect other CLIs yet');
+      setupList.innerHTML = clients.map(cliSetupRowHTML).join('');
+      // One glanceable line while the card is collapsed; the rows below hold
+      // the long diagnostics.
+      const ready = clients.filter(c => c.configuration?.condition === 'ready').length;
+      setupStatus.textContent = ready > 0
+        ? `${ready} configured · ${clients.length - ready} awaiting native validation`
+        : `${clients.length} awaiting native validation`;
+      setupAnnouncer.textContent = 'CLI setup checked';
+    } catch (err) {
+      setupList.textContent = `Could not check CLI setup: ${err.message}`;
+      setupStatus.textContent = 'Could not check local configuration';
+      setupAnnouncer.textContent = 'Could not check CLI setup';
+    }
+  }
+  settingsPage.querySelector('#codex-setup-check').addEventListener('click', checkCLISetup);
+  setupList.addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-cli-action]');
+    if (!button || button.disabled) return;
+    const route = button.dataset.cliAction;
+    if (!['install', 'reselect', 'restore', 'remove-legacy', 'test'].includes(route)) return;
+    if (route === 'remove-legacy') {
+      const yes = await confirmDialog({
+        title: 'Remove legacy Codex setup?',
+        message: 'Switcher cannot recover the provider selected before this older setup. Only the recognized Switcher entry will be removed.',
+        confirmLabel: 'Remove legacy entry', danger: true,
+      });
+      if (!yes) return;
+    }
+    button.disabled = true;
+    try {
+      const result = await api(`/api/cli-setup/codex/${route}`, { method: 'POST' });
+      if (route === 'test') {
+        const codexRouteOutcomes = {
+          success: 'Switcher Codex route responded; native Codex CLI not tested',
+          no_active_account: 'Route not tested: no Codex account is active',
+          handed_back: 'Route not tested: Switcher is handed back',
+          quota_or_rate_limit: 'Route test inconclusive: upstream quota or rate limit',
+          upstream_unauthorized: 'Route test inconclusive: upstream rejected this token',
+          model_or_request_rejected: 'Route test inconclusive: fixed model or request rejected',
+          selection_changed: 'Route test inconclusive: active account changed',
+          timeout_or_cancelled: 'Route test timed out or was cancelled',
+        };
+        toast(codexRouteOutcomes[result.outcome] || 'Switcher route test inconclusive; native CLI not tested');
+      } else {
+        toast(codexDoneText(route, result.codex));
+      }
+    } catch (err) { toast(err.message); }
+    finally { button.disabled = false; await checkCLISetup(); }
+  });
+  checkCLISetup();
 }
 
 // bindSkillCard wires the skill card's buttons: install or remove, here,
@@ -3720,65 +3775,7 @@ async function renderSettings() {
   const handbackRoot = settingsPage.querySelector('#handback-settings');
   if (handbackRoot) handback.mount(handbackRoot);
   phoneSettings.mount(settingsPage.querySelector('#phone-settings'));
-  const setupList = settingsPage.querySelector('#cli-setup-list');
-  const setupAnnouncer = settingsPage.querySelector('#cli-setup-announcer');
-  const setupStatus = settingsPage.querySelector('#cli-setup-status');
-  async function checkCLISetup() {
-    try {
-      const { clients } = await api('/api/cli-setup');
-      if (!Array.isArray(clients)) throw new Error('This Switcher server cannot inspect other CLIs yet');
-      setupList.innerHTML = clients.map(cliSetupRowHTML).join('');
-      // One glanceable line while the card is collapsed; the rows below hold
-      // the long diagnostics.
-      const ready = clients.filter(c => c.configuration?.condition === 'ready').length;
-      setupStatus.textContent = ready > 0
-        ? `${ready} configured · ${clients.length - ready} awaiting native validation`
-        : `${clients.length} awaiting native validation`;
-      setupAnnouncer.textContent = 'CLI setup checked';
-    } catch (err) {
-      setupList.textContent = `Could not check CLI setup: ${err.message}`;
-      setupStatus.textContent = 'Could not check local configuration';
-      setupAnnouncer.textContent = 'Could not check CLI setup';
-    }
-  }
-  settingsPage.querySelector('#codex-setup-check').addEventListener('click', checkCLISetup);
-  setupList.addEventListener('click', async (event) => {
-    const button = event.target.closest('button[data-cli-action]');
-    if (!button || button.disabled) return;
-    const routes = { configure: 'install', update: 'install', install: 'install',
-      reselect: 'reselect', restore: 'restore', 'remove-legacy': 'remove-legacy', test: 'test' };
-    const route = routes[button.dataset.cliAction];
-    if (!route) return;
-    if (route === 'remove-legacy') {
-      const yes = await confirmDialog({
-        title: 'Remove legacy Codex setup?',
-        message: 'Switcher cannot recover the provider selected before this older setup. Only the recognized Switcher entry will be removed.',
-        confirmLabel: 'Remove legacy entry', danger: true,
-      });
-      if (!yes) return;
-    }
-    button.disabled = true;
-    try {
-      const result = await api(`/api/cli-setup/codex/${route}`, { method: 'POST' });
-      if (route === 'test') {
-        const codexRouteOutcomes = {
-          success: 'Switcher Codex route responded; native Codex CLI not tested',
-          no_active_account: 'Route not tested: no Codex account is active',
-          handed_back: 'Route not tested: Switcher has handed Codex back to OpenAI',
-          quota_or_rate_limit: 'Route test inconclusive: upstream quota or rate limit',
-          upstream_unauthorized: 'Route test inconclusive: upstream rejected this token',
-          model_or_request_rejected: 'Route test inconclusive: fixed model or request rejected',
-          selection_changed: 'Route test inconclusive: active account changed',
-          timeout_or_cancelled: 'Route test timed out or was cancelled',
-        };
-        toast(codexRouteOutcomes[result.outcome] || 'Switcher route test inconclusive; native CLI not tested');
-      } else {
-        toast(codexDoneText(route, result.codex));
-      }
-    } catch (err) { toast(err.message); }
-    finally { button.disabled = false; await checkCLISetup(); }
-  });
-  checkCLISetup();
+  bindCLISetup(settingsPage);
 
   settingsPage.querySelector('.lay-options')?.addEventListener('click', async event => {
     const option = event.target.closest('[data-account-layout]');

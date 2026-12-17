@@ -225,7 +225,7 @@ func createInstall(raw []byte, exists bool, port int, path string) ([]byte, jour
 	out = append(out, j.BlockSeparator...)
 	out = append(out, j.OwnedBlock...)
 	if err := validateTOML(out); err != nil {
-		return nil, journal{}, fmt.Errorf("%w: generated Codex config: %v", ErrConfigConflict, err)
+		return nil, journal{}, fmt.Errorf("%w: Adding a Switcher table would make config.toml invalid (%v).", ErrConfigConflict, err)
 	}
 	return out, j, nil
 }
@@ -258,6 +258,7 @@ func updateInstall(raw []byte, j journal, port int, reselect bool) ([]byte, jour
 	if err != nil {
 		return nil, j, err
 	}
+	j.Operation = "update"
 	if layout.selected != "switcher" || !layout.selection.valid() || string(raw[layout.selection.start:layout.selection.end]) != j.OwnedLine {
 		if !reselect {
 			return nil, j, fmt.Errorf("%w: %w", ErrConfigConflict, ErrSelectionChanged)
@@ -265,6 +266,7 @@ func updateInstall(raw []byte, j journal, port int, reselect bool) ([]byte, jour
 		if !layout.selection.valid() {
 			return nil, j, fmt.Errorf("%w: cannot reselect without a top-level selection", ErrConfigConflict)
 		}
+		j.Operation = "reselect"
 		j.OriginalLine = string(raw[layout.selection.start:layout.selection.end])
 		j.InsertedPrefix = ""
 		raw = replaceSpan(raw, layout.selection, j.OwnedLine)
@@ -279,7 +281,7 @@ func updateInstall(raw []byte, j journal, port int, reselect bool) ([]byte, jour
 	}
 	newBlock := generatedBlock(port, ownedNewline(j))
 	out := replaceSpan(raw, blockSpan, newBlock)
-	j.OwnedBlock, j.InstalledPort = newBlock, port
+	j.TargetBlock, j.TargetPort = newBlock, port
 	if err := validateTOML(out); err != nil {
 		return nil, j, err
 	}
@@ -388,8 +390,19 @@ func readJournal(f *configFiles) (journal, bool, error) {
 	return j, true, nil
 }
 
-func writeJournal(f *configFiles, j journal) error {
+func encodeJournal(j journal) ([]byte, error) {
 	raw, err := json.MarshalIndent(j, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	if err := checkSize(raw); err != nil {
+		return nil, fmt.Errorf("%w: ownership record exceeds 4 MiB", ErrConfigConflict)
+	}
+	return raw, nil
+}
+
+func writeJournal(f *configFiles, j journal) error {
+	raw, err := encodeJournal(j)
 	if err != nil {
 		return err
 	}
@@ -590,168 +603,24 @@ func readSelection(status *Status, raw []byte) {
 	if toml.Unmarshal(raw, &parsed) != nil {
 		return
 	}
+	_, status.ProviderPresent = parsed["model_provider"]
 	provider, isString := parsed["model_provider"].(string)
-	if _, present := parsed["model_provider"]; present && !isString {
-		return
-	}
-	status.Provider, status.ProviderKnown = provider, true
+	status.Provider, status.ProviderKnown = provider, !status.ProviderPresent || isString
 	providers, _ := parsed["model_providers"].(map[string]any)
-	entry, _ := providers[providerID].(map[string]any)
+	entry, present := providers[providerID].(map[string]any)
+	status.TablePresent = present
 	status.BaseURL, _ = entry["base_url"].(string)
-}
-
-func applyTransaction(f *configFiles, source []byte, sourceExists bool, target []byte, j journal, operation string) error {
-	port := j.TargetPort
-	if operation == "restore" {
-		port = 0
-	}
-	if err := verifyEdit(source, target, j.OriginalLine, port); err != nil {
-		return err
-	}
-	j.Phase, j.Operation = "prepared", operation
-	j.SourceDigest, j.TargetDigest = digest(source), digest(target)
-	j.SourceExists = sourceExists
-	j.TargetExists = !(operation == "restore" && j.CreatedConfig && len(target) == 0)
-	if err := writeJournal(f, j); err != nil {
-		return err
-	}
-	if err := codexFault("journal_prepared"); err != nil {
-		return err
-	}
-	current, present, err := f.read(f.base, false)
-	if err != nil || present != j.SourceExists || digest(current) != j.SourceDigest {
-		return fmt.Errorf("%w: config changed before write", ErrConfigConflict)
-	}
-	if err := codexFault("before_config_replace"); err != nil {
-		return err
-	}
-	current, present, err = f.read(f.base, false)
-	if err != nil || present != j.SourceExists || digest(current) != j.SourceDigest {
-		return fmt.Errorf("%w: config changed before rename", ErrConfigConflict)
-	}
-	if operation == "restore" && j.CreatedConfig && len(target) == 0 {
-		if err = f.remove(f.base, expectedFile{j.SourceDigest, j.SourceExists}); err != nil {
-			return err
-		}
-	} else if err = f.replace(f.base, target, expectedFile{j.SourceDigest, j.SourceExists}); err != nil {
-		return err
-	}
-	if err := codexFault("config_replaced"); err != nil {
-		return err
-	}
-	if saved, present, err := f.read(f.base, false); err != nil || present != j.TargetExists || digest(saved) != j.TargetDigest {
-		return fmt.Errorf("%w: config changed after write", ErrConfigConflict)
-	}
-	if operation == "restore" {
-		return f.remove(journalName)
-	}
-	entry := ownedEntry{j.OwnedBlock, j.InstalledPort}
-	if j.TargetBlock != "" {
-		entry = ownedEntry{j.TargetBlock, j.TargetPort}
-	}
-	return writeJournal(f, settledAs(j, entry))
 }
 
 // codexFault is replaced by transaction tests to simulate an interrupted
 // process between durable writes. Production always uses the no-op.
 var codexFault = func(string) error { return nil }
 
-func installAt(path string, port int, reselect bool) error {
-	if port < 1 || port > 65535 {
-		return fmt.Errorf("invalid listener port")
-	}
-	f, err := openConfigFiles(path, true, true)
-	if err != nil {
-		return err
-	}
-	defer f.close()
-	s, err := settleRecord(f)
-	if err != nil {
-		return err
-	}
-	if s.moved {
-		// This stops once: asked again, it is a new setup.
-		stop := ErrEntryRemoved
-		if s.state == owned {
-			stop = ErrSelectionChanged
-			if err := writeJournal(f, s.journal); err != nil {
-				return err
-			}
-		}
-		return fmt.Errorf("%w: %w", ErrConfigConflict, stop)
-	}
-	raw, exists, err := f.read(f.base, false)
-	if err != nil {
-		return err
-	}
-	if s.state != owned {
-		layout, err := parseLayout(raw)
-		if err != nil {
-			return err
-		}
-		if layout.block.valid() {
-			legacy, known := knownLegacy(raw, layout)
-			if known && layout.selected == "switcher" && !outdated(legacy) &&
-				layout.selection.valid() && string(raw[layout.selection.start:layout.selection.end]) == legacy.OwnedLine && legacy.InstalledPort == port {
-				return nil // a matching untracked legacy install is left as-is
-			}
-			if known {
-				return ErrLegacyOwnershipUnknown
-			}
-			return fmt.Errorf("%w: Switcher provider ID is already in use", ErrConfigConflict)
-		}
-		out, pending, err := createInstall(raw, exists, port, f.path)
-		if err != nil {
-			return err
-		}
-		pending.TargetPort = port
-		if exists {
-			if err := f.backupOnce(raw); err != nil {
-				return err
-			}
-		}
-		return applyTransaction(f, raw, exists, out, pending, "install")
-	}
-	j := s.journal
-	layout, err := parseLayout(raw)
-	if err != nil {
-		return err
-	}
-	if _, err := ownedBlockSpan(raw, layout, j.OwnedBlock); err != nil {
-		return err
-	}
-	selectionChanged := layout.selected != "switcher" || !layout.selection.valid() ||
-		string(raw[layout.selection.start:layout.selection.end]) != j.OwnedLine
-	if selectionChanged && !reselect {
-		return fmt.Errorf("%w: %w", ErrConfigConflict, ErrSelectionChanged)
-	}
-	// An older Switcher's entry is replaced here too, at the same port.
-	out, next, err := updateInstall(raw, j, port, reselect)
-	if err != nil {
-		return err
-	}
-	if bytes.Equal(out, raw) {
-		if s.pending {
-			return writeJournal(f, j)
-		}
-		return nil
-	}
-	j.TargetPort, j.TargetBlock = port, next.OwnedBlock
-	if selectionChanged {
-		j.OriginalLine, j.InsertedPrefix = next.OriginalLine, next.InsertedPrefix
-	}
-	operation := "update"
-	if selectionChanged {
-		operation = "reselect"
-	}
-	return applyTransaction(f, raw, true, out, j, operation)
-}
-
 func recoverAt(path string, port int) (Status, error) {
-	status := Check(path, port)
+	status, readErr := checkAt(path, port)
 	// Without a record there is nothing to do, so not even a lock is left.
 	if _, err := os.Lstat(filepath.Join(filepath.Dir(path), journalName)); errors.Is(err, os.ErrNotExist) {
-		return status, nil
+		return status, readErr
 	}
 	f, err := openConfigFiles(path, false, true)
 	if err != nil {
@@ -769,183 +638,108 @@ func recoverAt(path string, port int) (Status, error) {
 	return statusOf(raw, exists, s.journal, s.state == owned, port), nil
 }
 
-func uninstallAt(path string, allowLegacy bool) error {
-	f, err := openConfigFiles(path, false, true)
-	if errors.Is(err, os.ErrNotExist) {
+// execute takes a fresh snapshot under the lock. An offer is never a
+// precondition for a write, nor does the caller supply the planned bytes.
+func execute(path string, port int, op operation) error {
+	if op.connects() && (port < 1 || port > 65535) {
+		return fmt.Errorf("invalid listener port")
+	}
+	f, err := openConfigFiles(path, op.connects(), true)
+	if !op.connects() && errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 	defer f.close()
-	s, err := settleRecord(f)
-	if err != nil || s.state == released {
-		return err
-	}
-	raw, _, err := f.read(f.base, false)
+	src, err := snapshotOf(f)
 	if err != nil {
 		return err
 	}
-	if s.state == owned {
-		j := s.journal
-		out, err := restoreInstall(raw, j)
+	change, err := plan(src, op, port)
+	if err != nil {
+		return err
+	}
+	return change.commit(f, src)
+}
+
+func snapshotOf(f *configFiles) (snapshot, error) {
+	// Even an untrusted record cannot obscure a readable selection.
+	raw, exists, err := f.read(f.base, false)
+	if err != nil {
+		return snapshot{}, err
+	}
+	j, _, err := readJournal(f)
+	j.Path = f.path
+	return snapshot{raw, exists, j}, err
+}
+
+func (change editPlan) commit(f *configFiles, src snapshot) error {
+	if change.backup {
+		if err := f.backupOnce(src.raw); err != nil {
+			return err
+		}
+	}
+	if change.legacy {
+		return f.replace(f.base, change.target.raw, expectedFile{digest(src.raw), true})
+	}
+	if change.prepared.Phase != "" {
+		if err := commitFile(f, change.prepared, change.target.raw); err != nil {
+			return err
+		}
+	} else if src.j != change.target.j {
+		// A record-only change (including clearing a stopped operation)
+		// must still describe the file on disk.
+		raw, exists, err := f.read(f.base, false)
 		if err != nil {
 			return err
 		}
-		j.TargetPort = j.InstalledPort
-		return applyTransaction(f, raw, true, out, j, "restore")
-	}
-	layout, err := parseLayout(raw)
-	if err != nil {
-		return err
-	}
-	if !layout.block.valid() {
-		if layout.selected == "switcher" {
-			return ErrLegacyOwnershipUnknown
+		if exists != src.exists || !bytes.Equal(raw, src.raw) {
+			return fmt.Errorf("%w: config changed before settling record", ErrConfigConflict)
 		}
+	} else {
 		return nil
 	}
-	legacy, known := knownLegacy(raw, layout)
-	if !known {
-		return fmt.Errorf("%w: untracked Switcher table changed", ErrConfigConflict)
-	}
-	if !allowLegacy {
-		return ErrLegacyOwnershipUnknown
-	}
-	out, err := restoreInstall(raw, legacy)
-	if err != nil {
+	if change.target.j.Phase == "" {
+		if err := f.remove(journalName); err != nil {
+			return err
+		}
+	} else if err := writeJournal(f, change.target.j); err != nil {
 		return err
 	}
-	if err := verifyEdit(raw, out, legacy.OriginalLine, 0); err != nil {
+	return change.stop
+}
+
+func commitFile(f *configFiles, j journal, target []byte) error {
+	if err := writeJournal(f, j); err != nil {
 		return err
 	}
-	if err := f.backupOnce(raw); err != nil {
+	if err := codexFault("journal_prepared"); err != nil {
 		return err
 	}
-	return f.replace(f.base, out, expectedFile{digest(raw), true})
-}
-
-func newStatus(port int) Status {
-	return Status{Condition: "missing", ExpectedURL: fmt.Sprintf("http://127.0.0.1:%d/codex/v1", port), Ownership: "none", InstallAction: "configure"}
-}
-
-func checkAt(path string, port int) Status {
-	status := newStatus(port)
-	f, err := openConfigFiles(path, false, false)
-	if errors.Is(err, os.ErrNotExist) {
-		status.ProviderKnown = true
-		return status
+	current, present, err := f.read(f.base, false)
+	if err != nil || present != j.SourceExists || digest(current) != j.SourceDigest {
+		return fmt.Errorf("%w: config changed before write", ErrConfigConflict)
 	}
-	if err != nil {
-		status.Condition, status.Ownership, status.InstallAction = "conflict", "conflict", ""
-		return status
+	if err := codexFault("before_config_replace"); err != nil {
+		return err
 	}
-	defer f.close()
-	j, tracked, err := readJournal(f)
-	if err != nil {
-		status.Condition, status.Ownership, status.InstallAction = "conflict", "conflict", ""
-		return status
+	current, present, err = f.read(f.base, false)
+	if err != nil || present != j.SourceExists || digest(current) != j.SourceDigest {
+		return fmt.Errorf("%w: config changed before rename", ErrConfigConflict)
 	}
-	raw, exists, err := f.read(f.base, false)
-	if err != nil {
-		status.Condition, status.Ownership, status.InstallAction = "conflict", "conflict", ""
-		return status
+	if !j.TargetExists {
+		if err = f.remove(f.base, expectedFile{j.SourceDigest, j.SourceExists}); err != nil {
+			return err
+		}
+	} else if err = f.replace(f.base, target, expectedFile{j.SourceDigest, j.SourceExists}); err != nil {
+		return err
 	}
-	if tracked && j.Phase == "prepared" {
-		// The status is what the next command finds once it has settled the
-		// record, which writes nothing: an interrupted change whose two
-		// settings are gone is nothing to resume.
-		s, err := settle(j, raw, exists)
-		if err != nil {
-			status = statusOf(raw, exists, journal{}, false, port)
-			if status.Condition != "invalid" && status.Condition != "triple_quotes" {
-				status.Condition, status.Ownership, status.InstallAction, status.RestoreAction = "conflict", "conflict", "", ""
-			}
-			status.PendingOperation = j.Operation
-			return status
-		}
-		if s.state == released {
-			return statusOf(raw, exists, journal{}, false, port)
-		}
-		status.Condition, status.Ownership, status.InstallAction = "pending", "pending", ""
-		status.PendingOperation = j.Operation
-		readSelection(&status, raw)
-		return status
+	if err := codexFault("config_replaced"); err != nil {
+		return err
 	}
-	return statusOf(raw, exists, j, tracked, port)
-}
-
-// statusOf describes a file whose record names no interrupted operation.
-func statusOf(raw []byte, exists bool, j journal, tracked bool, port int) Status {
-	status := newStatus(port)
-	if !exists {
-		status.ProviderKnown = true
-		return status
+	if saved, present, err := f.read(f.base, false); err != nil || present != j.TargetExists || digest(saved) != j.TargetDigest {
+		return fmt.Errorf("%w: config changed after write", ErrConfigConflict)
 	}
-	readSelection(&status, raw)
-	layout, err := parseLayout(raw)
-	if err != nil {
-		status.Condition, status.InstallAction = "invalid", ""
-		var quotes *TripleQuotesError
-		switch {
-		case errors.As(err, &quotes):
-			status.Condition, status.Ownership, status.Line = "triple_quotes", "conflict", quotes.Line
-		case errors.Is(err, ErrConfigConflict):
-			status.Condition, status.Ownership = "conflict", "conflict"
-		}
-		return status
-	}
-	if tracked && !entryGone(layout, j) {
-		if _, err := ownedBlockSpan(raw, layout, j.OwnedBlock); err != nil {
-			status.Condition, status.Ownership, status.InstallAction = "conflict", "conflict", ""
-			return status
-		}
-		status.Ownership, status.RestoreAction, status.Outdated = "tracked", "restore", outdated(j)
-		if layout.selected == "switcher" && layout.selection.valid() && string(raw[layout.selection.start:layout.selection.end]) != j.OwnedLine {
-			status.Condition, status.Ownership, status.InstallAction, status.RestoreAction = "conflict", "conflict", "", ""
-			return status
-		}
-		if layout.selected != "switcher" || !layout.selection.valid() || string(raw[layout.selection.start:layout.selection.end]) != j.OwnedLine {
-			status.Condition, status.InstallAction = "not_selected", ""
-			if layout.selection.valid() {
-				status.InstallAction = "reselect"
-			}
-			return status
-		}
-		if j.InstalledPort == port && !status.Outdated {
-			status.Condition, status.InstallAction = "ready", ""
-		} else {
-			status.Condition, status.InstallAction = "misconfigured", "update"
-		}
-		return status
-	}
-	if layout.block.valid() {
-		legacy, known := knownLegacy(raw, layout)
-		if !known {
-			status.Condition, status.Ownership, status.InstallAction = "conflict", "conflict", ""
-			return status
-		}
-		status.Ownership, status.RestoreAction, status.InstallAction = "legacy_candidate", "remove_legacy", ""
-		status.Outdated = outdated(legacy)
-		if layout.selected == "switcher" && (!layout.selection.valid() || string(raw[layout.selection.start:layout.selection.end]) != legacy.OwnedLine) {
-			status.Condition, status.Ownership, status.RestoreAction = "conflict", "conflict", ""
-			return status
-		}
-		if layout.selected == "switcher" && legacy.InstalledPort == port {
-			status.Condition = "ready"
-		} else {
-			status.Condition = "not_selected"
-		}
-		if layout.selected == "switcher" && (legacy.InstalledPort != port || status.Outdated) {
-			status.Condition = "misconfigured"
-		}
-		return status
-	}
-	if layout.selected != "" && layout.selected != "switcher" {
-		status.Condition = "other_provider"
-	}
-	if layout.selected == "switcher" {
-		status.Condition = "misconfigured"
-	}
-	return status
+	return nil
 }

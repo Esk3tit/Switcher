@@ -245,52 +245,47 @@ on`), `menu_usage_bars`,
   entry with `requires_openai_auth = true`, so Codex asks for its own login
   although Switcher signs every request. Repair it only when `condition` is
   `misconfigured` (Codex selects Switcher's entry): with
-  `install_action: "update"` run `switcher setup codex --json` (no `--yes`).
-  It cannot be taken back to the older entry: a later
-  `switcher setup codex --undo --json` removes Switcher's entry and gives
-  Codex back the provider it had before Switcher was first set up. With
-  `ownership: "legacy_candidate"` the entry has no record, so run
-  `switcher setup codex --remove-legacy --json`, then
-  `switcher setup codex --json`. Then tell the user to restart Codex and
-  T3 Code. With `condition` `not_selected` or `other_provider` the user chose
-  another provider in Codex's config, or removed its provider line: Codex is
-  not using Switcher, so its login prompt is that provider's, and
-  `switcher setup codex` would take the choice over. Leave it unless the
-  user asks, and then run only what the status offers, never an action it
-  does not list: `install_action: "reselect"` is
-  `switcher setup codex --reselect --json` (Codex uses Switcher again);
-  `restore_action: "restore"` is `switcher setup codex --undo --json`
-  (Switcher's entry goes, the rest stays; with no `install_action` it is the
-  only offer, and `switcher setup codex --json` afterwards reconnects Codex
-  only if the user asked for that); `restore_action: "remove_legacy"` is
-  `switcher setup codex --remove-legacy --json` (keeps their choice; follow
-  it with `switcher setup codex --json` only if they asked for Switcher).
-  Run only what the status offers, and connect Codex to Switcher again
+  `action: "update"` in `offers` run `switcher setup codex --json`.
+  Updating replaces the older entry. A later undo removes Switcher's
+  entry and restores the recorded provider or keeps a newer choice.
+  With `condition` `not_selected` or `other_provider` the user chose
+  another provider in Codex's config or removed its selection line.
+  `switcher setup codex` would take the choice over. Leave it unless
+  the user asks, and run only what the status offers, never an action it
+  does not list. In particular, connect Codex to Switcher again
   (`switcher setup codex`, `--reselect`) only when the user explicitly asks
-  for that. Switcher's Codex messages state facts only: what happened and
-  which provider config.toml selects, read back from the file ("Codex's
-  config.toml selects \"ollama\"."). They never name a next step; the next
-  step comes only from `switcher setup --json` (`install_action`,
-  `restore_action`, `pending_operation`). After any refusal or result,
-  tell the user the facts and read the status again before running
-  anything else. With `handed_back: true` Switcher is handed back: it
-  offers no `install_action` and refuses setup and `--reselect`; Codex is
-  pointed at Switcher again only by `switcher hand-back off`, and only
-  when the user asks. A file that does not parse has no `provider_known`:
-  which provider it selects is unknown, so say that, not "no provider".
-  With
-  `condition: "pending"` a change was interrupted and something of it is
-  left: finish it the way it was going, by `pending_operation`:
-  `restore` (an undo) with `switcher setup codex --undo --json`, `reselect`
-  with `switcher setup codex --reselect --json`, `install` or `update` with
-  `switcher setup codex --json`; any other command would reverse it. If that
-  fails with "does not select Switcher" or "no longer has
-  Switcher in it", the user changed the file since (chose another provider,
-  wrote their old provider line differently, took Switcher out or deleted
-  the file): their file was left alone and nothing is pending any more, so
-  the same command would now override their choice. Do not repeat it. Run
-  `switcher setup --json`, tell the user which provider is selected, and
-  set Codex up again only if they ask. If it fails with "not as Switcher
+  for that.
+- For "connect Codex", "undo setup", or "finish the interrupted change",
+  read `switcher setup --json`. Only `configuration.offers` lists available
+  edits. Each has `action`, button `label`, API `route`, CLI `command`,
+  `file_changed` (whether config.toml would change), and `outcome` (the
+  predicted file and ownership facts, without further offers). The plain
+  table's `offers:` column shows the same commands. Use the matching
+  command with `--json`. No setup command needs `--yes`. Use at most one
+  action flag. `--test` is a separate route probe that spends quota.
+  - `configure`, `update` or `resume` means `switcher setup codex --json`.
+  - `reselect` means `switcher setup codex --reselect --json`.
+  - `restore` means `switcher setup codex --undo --json`. In `stop_once`
+    a later edit ended the interrupted change. This is the only offer.
+    "Clear interrupted change" clears the record without touching the
+    file. "Undo" removes the entry and keeps the newer choice.
+  - `remove_legacy` means `switcher setup codex --remove-legacy --json`.
+    With `ownership: "legacy_candidate"` the previous selection is unknown.
+    Remove only on request. Read the offers again before reconnecting.
+  Switcher's Codex messages state facts about what happened and what the
+  file selects. They never name a next step. The next step comes only
+  from `switcher setup --json`. After any refusal or result, report the
+  read-back facts and check status again. An intervening edit or I/O
+  error can change the result. `refusal` explains a blocked edit such as
+  an inline table or the 4 MiB size limit. With `handed_back: true`,
+  setup and `--reselect` are blocked. `busy` means a transition is under
+  way. "Hand back my tools" needs `switcher hand-back on --yes --json`.
+  To reverse that, only on request, use `switcher hand-back off --json`.
+  `handback.already_off` with empty `steps` means nothing changed.
+  In `pending`, `pending_operation` says what was interrupted. Never infer
+  an action from it. Follow only the matching offer. If a command says
+  "does not select Switcher" or "no longer has Switcher in it", the user
+  changed the file. Do not repeat the command. If it fails with "not as Switcher
   wrote them" (`condition: "conflict"`; with `pending_operation` an
   interrupted change is still on record), Switcher's own lines were
   edited or the file has a form Switcher does not edit: nothing was
@@ -321,18 +316,17 @@ on`), `menu_usage_bars`,
   of its own to Switcher and never asks to sign in, so it needs no
   `codex login`; Codex's built-in image tool is then off. Other fields:
   `condition` (`ready`, `missing`, `not_selected`, `other_provider`,
-  `misconfigured`, `pending`, `conflict`, `triple_quotes`, `invalid`,
+  `misconfigured`, `pending`, `stop_once`, `busy`, `conflict`, `triple_quotes`, `invalid`,
   `unreadable`), `pending_operation` (also beside `conflict`), `provider`
   (the `model_provider` config.toml selects, read back; empty when it has
-  no such line), `provider_known` (true when the whole file parsed, so
+  no such line or an empty value), `provider_present` (the line exists),
+  `table_present` (the table exists even without `base_url`), `provider_known` (true when the whole file parsed, so
   `provider` is what it selects; absent when it did not parse and the
   selection is unknown), `base_url` (the address in the file's
   `[model_providers.switcher]` table, when it has one; `expected_url` is
   this Switcher's own), `handed_back` (Switcher is handed back; nothing
   points Codex at it), `line` (with `triple_quotes`, where the first three
-  quote marks are), `scope`,
-  `expected_url`, `install_action` (`configure`, `update`, `reselect`),
-  `restore_action` (`restore`, `remove_legacy`).
+  quote marks are), `scope` (the inspected user file).
 
 ## Load: how busy every computer is
 

@@ -227,7 +227,7 @@ func TestMenuShowsAccountsUsageAndTheSwitches(t *testing.T) {
 			t.Errorf("menu lacks %q:\n%s", want, text)
 		}
 	}
-	if hb := find(items, "Hand back"); hb.Checked || hb.Action != "" || find(hb.Children, "Hand back now").Action != "hand-back:on" {
+	if hb := find(items, "Hand back"); hb.Checked || hb.Action != "" || find(hb.Children, "Removes Switcher's entry from Codex's config.toml") == nil || find(hb.Children, "Hand back now").Action != "hand-back:on" {
 		t.Fatalf("hand-back must ask first: %+v", hb)
 	}
 }
@@ -255,7 +255,7 @@ func TestMenuFollowsTheHostAndTheHandBack(t *testing.T) {
 	if use := find(items, "Use the accounts of Studio"); use == nil || use.Checked {
 		t.Fatalf("use-host while local: %+v", use)
 	}
-	if hb := find(items, "✓ Hand back"); hb == nil || hb.Action != "" || find(hb.Children, "Set up again now").Action != "hand-back:off" {
+	if hb := find(items, "✓ Hand back"); hb == nil || hb.Action != "" || find(hb.Children, "Reverses the changes recorded during hand-back") == nil || find(hb.Children, "Set up again now").Action != "hand-back:off" {
 		t.Fatalf("setting up again must ask first: %+v", hb)
 	}
 	if find(items, "Only this computer's Switcher changes; Studio's stays as it is") == nil {

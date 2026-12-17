@@ -83,7 +83,7 @@ func TestAnOlderTrackedEntryIsReportedAndReplacedInPlace(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := Check(path, 9123)
-	if st.Condition != "misconfigured" || st.InstallAction != "update" || !st.Outdated || st.Ownership != "tracked" || st.RestoreAction != "restore" {
+	if st.Condition != "misconfigured" || !offered(st, "update") || !st.Outdated || st.Ownership != "tracked" || !offered(st, "restore") {
 		t.Fatalf("older tracked entry at the right port: %+v", st)
 	}
 	if err := InstallAt(path, 9123); err != nil {
@@ -111,7 +111,7 @@ func TestAnOlderTrackedEntryIsReportedAndReplacedInPlace(t *testing.T) {
 func TestAnOlderTrackedEntryAtAnotherPortBecomesTheNewOne(t *testing.T) {
 	path := writeFile(t, "model_provider = \"openai\"\n")
 	olderInstall(t, path, 8787)
-	if st := Check(path, 9123); st.Condition != "misconfigured" || st.InstallAction != "update" || !st.Outdated {
+	if st := Check(path, 9123); st.Condition != "misconfigured" || !offered(st, "update") || !st.Outdated {
 		t.Fatalf("older entry, other port: %+v", st)
 	}
 	if err := InstallAt(path, 9123); err != nil {
@@ -142,7 +142,7 @@ func TestAnOlderEntryTheUserSwitchedAwayFromIsLeftUntilReselected(t *testing.T) 
 	if err := os.WriteFile(path, []byte(away), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if st := Check(path, 8787); st.Condition != "not_selected" || st.InstallAction != "reselect" || !st.Outdated {
+	if st := Check(path, 8787); st.Condition != "not_selected" || !offered(st, "reselect") || !st.Outdated {
 		t.Fatalf("switched away: %+v", st)
 	}
 	if err := InstallAt(path, 8787); !errors.Is(err, ErrSelectionChanged) {
@@ -197,7 +197,7 @@ func TestUntrackedEntriesOfBothFormsNeedTheExplicitRemoval(t *testing.T) {
 				content := strings.ReplaceAll(providerLine+"\n\n"+tc.entry, "\n", newline)
 				path := writeFile(t, content)
 				st := Check(path, 8787)
-				if st.Ownership != "legacy_candidate" || st.RestoreAction != "remove_legacy" || st.InstallAction != "" || st.Condition != tc.condition || st.Outdated != tc.outdated {
+				if st.Ownership != "legacy_candidate" || !offered(st, "remove_legacy") || hasConnectOffer(st) || st.Condition != tc.condition || st.Outdated != tc.outdated {
 					t.Fatalf("untracked %s entry: %+v", tc.name, st)
 				}
 				err := InstallAt(path, 8787)
@@ -322,7 +322,7 @@ func TestARecordOfAnUnknownEntryIsRefused(t *testing.T) {
 func TestAnUntrackedOlderEntryBesideAnotherProviderKeepsTheirChoice(t *testing.T) {
 	path := writeFile(t, `model_provider = "openai"`+"\n\n"+olderBlock)
 	st := Check(path, 8787)
-	if st.Condition != "not_selected" || st.Ownership != "legacy_candidate" || !st.Outdated || st.InstallAction != "" || st.RestoreAction != "remove_legacy" {
+	if st.Condition != "not_selected" || st.Ownership != "legacy_candidate" || !st.Outdated || hasConnectOffer(st) || !offered(st, "remove_legacy") {
 		t.Fatalf("older entry beside another provider: %+v", st)
 	}
 	if err := UninstallLegacy(path); err != nil {

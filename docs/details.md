@@ -306,7 +306,7 @@ required; OpenCode Go uses its own API key.
   (Settings → Command line & tools, the menu bar's Advanced submenu, the
   tray, or `switcher hand-back on --yes`)
   undoes its setup. It changes only this computer's Switcher, never a paired
-  host's, and both directions ask first. Codex gets its previous provider back; Claude Desktop's
+  host's, and both directions ask first. Switcher removes its entry from Codex's config.toml. Claude Desktop's
   settings are restored, and a Desktop still running keeps working through
   the relay on its own login until it restarts; sharing and the use of a
   paired host turn off, and stay off until Switcher is set up again. Claude Code and Codex keep their own logins; one with
@@ -498,8 +498,8 @@ A new provider lives in one package.
 ## Codex setup
 
 `switcher setup codex` (or `switcher install`) points the Codex user config at
-Switcher; `switcher setup codex --undo` (or `switcher uninstall`) restores the
-previous provider.
+Switcher. `switcher setup codex --undo` (or `switcher uninstall`) removes
+the entry and restores the recorded selection or keeps your later choice.
 
 The entry it writes:
 
@@ -532,7 +532,8 @@ Settings and `switcher setup --json` report such an entry as `outdated`;
 the recorded previous provider and the rest of the file, then Codex and
 T3 Code need a restart. The older entry does not come back: a later undo
 gives Codex the provider it had before Switcher was first set up. An older entry Switcher has no record of needs
-`switcher setup codex --remove-legacy` first, then `switcher setup codex`.
+`switcher setup codex --remove-legacy` first. Check the offers again
+before reconnecting, and reconnect only on explicit request.
 Both are for a Codex that selects Switcher's entry: when another provider is
 selected, setup would take that choice over, so the entry is only reported
 (`--remove-legacy` alone removes it and keeps the choice). An entry someone
@@ -568,13 +569,14 @@ Setup, update, select-again, undo and hand-back follow four rules:
    - Both of Switcher's settings are gone: the record is dropped.
    An invalid config.toml is reported as invalid and the record kept. A
    command that fails forgets nothing, and hand-back only looks: it drops
-   a record only when Switcher's table is gone. The status
-   (`switcher setup --json`, Settings → CLI setup) shows what the next
-   command will find: `pending` only while something of the change is left
-   to finish, `conflict` (with `pending_operation`) while Switcher's lines
-   are edited, and once both settings are gone, the file as it is, never an
-   offer to resume. Connecting Codex to Switcher again is always your
-   explicit choice.
+   a record only when Switcher's table is gone. `pending` means there is
+   an interrupted change to finish. `conflict` with `pending_operation`
+   means it is still on record but cannot be settled safely. `stop_once`
+   means a later edit ended it. The only offer then is **Undo** if the
+   entry remains or **Clear interrupted change** if it is gone. Both use
+   `switcher setup codex --undo`. Clearing checks again that the entry
+   is absent and drops just the record. Connecting Codex to Switcher
+   again is always your explicit choice.
 4. **Check before saving.** Before writing, Switcher compares the file
    before and after the edit and refuses to save unless the result is at
    most 4 MiB, every other setting parses to the same value, every other
@@ -587,16 +589,26 @@ messages, on the command line, in hand-back and on the dashboard, state
 facts only: what happened, and which provider config.toml selects, read
 back from the file afterwards (`Codex's config.toml selects "ollama".`).
 They never name a command or an action to take; what can be done next
-comes only from the status (`install_action`, `restore_action`,
-`pending_operation` and the buttons in Settings → CLI setup). A test walks
-every condition and asserts that no message names a command or an action.
+comes only from `offers` in `switcher setup --json`. Each button and the
+plain table's `offers:` column come from this list. Switcher plans each
+candidate in memory with the same checks used to save it. Its `outcome`
+shows the file and record facts expected afterwards. A blocked edit can
+carry a `refusal`, for example when adding the table to an inline
+`model_providers` value would make invalid TOML, or exceed 4 MiB.
+The command plans again under the file lock. File changes, permissions
+and backup failures can still affect the result.
 The selection is reported only from a file that parsed (`provider_known`;
 a file that does not parse selects nothing Switcher can know), with the
 address in the file's own `[model_providers.switcher]` table (`base_url`).
+`provider_present` distinguishes an empty provider from a missing line,
+and `table_present` distinguishes a missing address from a missing table.
 A failure that is not one of the refusals below (ownership, a lock,
 reading or writing the file) keeps its cause in parentheses. While
 Switcher is handed back (`handed_back`), it offers and does no pointing
-Codex at itself; `switcher hand-back off` does that.
+Codex at itself. Setup and hand-back cannot interleave. The `busy` status
+has no offers while a transition runs. `switcher hand-back off` reverses
+what hand-back did. With nothing handed back, it reports `already_off`
+and no steps.
 
 | Message | What it means |
 | --- | --- |

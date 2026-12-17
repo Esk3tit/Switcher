@@ -342,7 +342,7 @@ func (c *Controller) Click(ctx context.Context, action string) {
 		on := action == "hand-back:on"
 		what, done := "Handing your tools back", "Handed back; restart Claude Desktop when you can"
 		if !on {
-			what, done = "Setting Switcher up again", "Switcher is set up again"
+			what, done = "Setting Switcher up again", "Hand-back is off"
 		}
 		run(what, done, func() error { return api.Post(ctx, "/api/handback", map[string]bool{"enabled": on}) })
 	case action == "host-update":

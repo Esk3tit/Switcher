@@ -76,9 +76,9 @@ export function handbackQuestion(on, { machine = 'Mac', host = '' } = {}) {
   const only = `Only this ${machine}'s Switcher changes${host ? `; ${host}'s Switcher stays as it is` : ''}.`;
   return on
     ? { title: `Hand this ${machine}'s tools back to their providers?`, confirmLabel: 'Hand back', danger: true,
-      message: `${only} Codex gets its previous provider back, Claude Desktop its settings, and this ${machine} stops sharing${host ? ` and stops using ${host}'s accounts` : ''}. Switcher then routes nothing and uses none of its accounts until you set it up again.` }
+      message: `${only} Switcher removes its entry from Codex’s config.toml and restores Claude Desktop’s settings. This ${machine} stops sharing${host ? ` and stops using ${host}'s accounts` : ''}. Switcher then routes nothing and uses none of its accounts until you set it up again.` }
     : { title: `Set Switcher up again on this ${machine}?`, confirmLabel: 'Set up again',
-      message: `${only} Codex and Claude Desktop go through Switcher again and it uses its accounts again, as before the hand-back. Restart Claude Desktop afterwards.` };
+      message: `${only} Switcher puts its entry back in Codex’s config.toml if it was in use before hand-back. It reconnects Claude Desktop if previously connected and uses its accounts again. Restart Claude Desktop afterwards.` };
 }
 
 // createHandback is the Settings card for handing the tools back. scope
@@ -100,8 +100,8 @@ export function createHandback({ api, confirm = async () => true, toast = () => 
     const on = !!status?.handed_back;
     const { machine, host } = scope();
     const sub = on
-      ? 'Codex, Claude Code and Claude Desktop use their providers directly, with their own logins. Switcher uses none of its accounts: nothing is routed, refreshed or switched. You can remove Switcher now, or set it up again.'
-      : 'Before you remove Switcher: undo its setup so Codex, Claude Code and Claude Desktop talk to OpenAI and Anthropic directly and keep working without it. Turning this off sets everything up again.';
+      ? 'Switcher uses none of its accounts: nothing is routed, refreshed or switched. You can remove Switcher now, or set it up again.'
+      : 'Before you remove Switcher: hand back your tools. This removes Switcher’s entry from Codex’s config.toml. Turning this off sets everything up again.';
     const only = `Only this ${machine}'s Switcher changes${host ? `; ${escape(host)}'s Switcher stays as it is` : ''}.`;
     return `<div class="settings-card handback-card">
       <div class="set-card-head"><h3>Hand back to the providers</h3><p class="settings-sub">${sub} ${only}</p></div>
@@ -135,7 +135,7 @@ export function createHandback({ api, confirm = async () => true, toast = () => 
       const answer = await post({ enabled: on });
       status = answer.handback || status;
       if (answer.warning) error = answer.warning;
-      toast(on ? 'Your tools are handed back' : 'Switcher is set up again');
+      toast(status?.already_off ? 'Hand-back was already off' : on ? 'Your tools are handed back' : 'Switcher is set up again');
       onChange(on);
       return true;
     } catch (e) {

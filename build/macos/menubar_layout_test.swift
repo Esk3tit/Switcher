@@ -574,8 +574,11 @@ func runHostAndHandBackFixtures() {
     }
     guard askedHosts.first == "Studio" else { fail("The question must name the paired host it leaves alone") }
     let question = handBackConfirmation(on: true, host: "Studio")
+    let reversal = handBackConfirmation(on: false, host: nil)
     guard question.informativeText.hasPrefix("Only this Mac's Switcher changes; Studio's Switcher stays as it is."),
-          handBackConfirmation(on: false, host: nil).messageText == "Set Switcher up again on this Mac?" else {
+          question.informativeText.contains("removes its entry from Codex's config.toml"),
+          reversal.informativeText.contains("puts its entry back in Codex's config.toml if"),
+          reversal.messageText == "Set Switcher up again on this Mac?" else {
         fail("Both questions must say only this Mac changes: \(question.informativeText)")
     }
     // A Mac using its host offers to update the host's Switcher, after asking.

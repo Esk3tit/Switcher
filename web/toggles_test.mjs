@@ -26,10 +26,10 @@ test('handed back tools are announced until Switcher is set up again', () => {
 
 test('each tool says what happened to it', () => {
   const html = stepsHTML([
-    { tool: 'codex', outcome: 'done', message: 'Codex uses its previous provider again.' },
+    { tool: 'codex', outcome: 'done', message: 'Codex selects "local".' },
     { tool: 'claude-desktop', outcome: 'failed', message: 'Desktop settings <changed>' },
   ]);
-  assert.match(html, /class="is-done"[\s\S]*✓[\s\S]*<strong>Codex<\/strong> Codex uses its previous provider again\./);
+  assert.match(html, /class="is-done"[\s\S]*✓[\s\S]*<strong>Codex<\/strong> Codex selects &quot;local&quot;\./);
   assert.match(html, /class="is-failed"[\s\S]*✗[\s\S]*Claude Desktop<\/strong> Desktop settings &lt;changed&gt;/);
   assert.equal(stepsHTML([]), '');
 });
@@ -78,6 +78,8 @@ test('both questions say only this computer changes, never its host', () => {
     const q = handbackQuestion(on, { machine: 'computer', host: 'Studio' });
     assert.match(q.message, /^Only this computer's Switcher changes; Studio's Switcher stays as it is\./);
     assert.match(q.title, /this computer/);
+    assert.match(q.message, on ? /removes its entry from Codex’s config\.toml/ : /puts its entry back in Codex’s config\.toml if/);
+    assert.doesNotMatch(q.message, /OpenAI|previous provider|Codex (uses|gets|goes|selects)|Codex and Claude Desktop go/i);
   }
   assert.match(handbackQuestion(true, { machine: 'Mac', host: 'Studio' }).message, /stops using Studio's accounts/);
   assert.doesNotMatch(handbackQuestion(true, { machine: 'Mac' }).message, /Studio|undefined/);

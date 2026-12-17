@@ -244,28 +244,14 @@ type cliSetupInstallation struct {
 }
 
 type cliSetupConfig struct {
-	Condition        string `json:"condition"`
-	Scope            string `json:"scope"`
-	ExpectedURL      string `json:"expected_url,omitempty"`
-	Ownership        string `json:"ownership,omitempty"`
-	InstallAction    string `json:"install_action,omitempty"`
-	RestoreAction    string `json:"restore_action,omitempty"`
-	PendingOperation string `json:"pending_operation,omitempty"`
-	// Outdated: an older Switcher's Codex entry, which has Codex ask for a
-	// login of its own; the update replaces it.
-	Outdated bool `json:"outdated,omitempty"`
-	// Provider: the model_provider config.toml selects, read from the file.
-	Provider string `json:"provider,omitempty"`
-	// ProviderKnown: the file parsed, so Provider is what it selects (empty:
-	// no model_provider line). False: the selection is unknown.
-	ProviderKnown bool `json:"provider_known,omitempty"`
-	// BaseURL: the base_url of the file's [model_providers.switcher] table.
-	BaseURL string `json:"base_url,omitempty"`
-	// Line: for triple_quotes, the line with three quote marks in a row.
-	Line int `json:"line,omitempty"`
-	// HandedBack: Switcher is handed back, so it offers and does no
-	// pointing Codex at itself; hand-back's own way back does that.
-	HandedBack bool `json:"handed_back,omitempty"`
+	codexcfg.Status
+	Scope string `json:"scope"`
+}
+
+func otherCLIConfig(condition, scope string) cliSetupConfig {
+	var config cliSetupConfig
+	config.Condition, config.Scope = condition, scope
+	return config
 }
 
 type cliSetupAccounts struct {
@@ -313,19 +299,13 @@ func (a *API) handleCLISetup(w http.ResponseWriter, r *http.Request) {
 			Capability: "information_only", Stage: target.stage,
 			ReasonCode: target.reason, NextStep: target.nextStep,
 			Installation:  cliSetupInstallation{Evidence: "not_checked"},
-			Configuration: cliSetupConfig{Condition: "not_checked", Scope: "not_inspected"},
+			Configuration: otherCLIConfig("not_checked", "not_inspected"),
 			Accounts:      cliSetupAccounts{Evidence: "unknown"},
 			Verification:  cliSetupVerification{Condition: "not_tested"},
 		}
 		if target.id == "codex" {
 			client.Capability = "configure_user_file"
-			client.Configuration = cliSetupConfig{
-				Condition: codex.Condition, Scope: "inspected_user_file", ExpectedURL: codex.ExpectedURL,
-				Ownership: codex.Ownership, InstallAction: codex.InstallAction,
-				RestoreAction: codex.RestoreAction, PendingOperation: codex.PendingOperation,
-				Outdated: codex.Outdated, Provider: codex.Provider, ProviderKnown: codex.ProviderKnown,
-				BaseURL: codex.BaseURL, Line: codex.Line, HandedBack: a.codexConnectRefused() != nil,
-			}
+			client.Configuration = codex
 			client.Verification = a.codexProbeStatus()
 		}
 		if native, ok := a.Providers[target.provider].(provider.NativeLoginProvider); target.id == "claude-code" && ok && native.NativeEnabled() {
@@ -338,7 +318,7 @@ func (a *API) handleCLISetup(w http.ResponseWriter, r *http.Request) {
 				client.LoginKept = true
 				client.NextStep = "Claude Code uses the account selected in Switcher, through the Desktop relay. Its own login stays, so Remote Control keeps working."
 			}
-			client.Configuration = cliSetupConfig{Condition: status.Condition, Scope: "native_login"}
+			client.Configuration = otherCLIConfig(status.Condition, "native_login")
 			if !status.Available || status.Condition == "unavailable" {
 				client.Stage = "unavailable"
 				client.ReasonCode = "native_store_unavailable"
@@ -357,26 +337,6 @@ func (a *API) handleCLISetup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"codex": codex, "clients": clients})
 }
 
-func (a *API) handleCLISetupInstall(w http.ResponseWriter, r *http.Request) {
-	if !loopbackOnly(w, r) {
-		return
-	}
-	if err := a.codexConnectRefused(); err != nil {
-		a.writeCodexSetupError(w, err)
-		return
-	}
-	if err := codexcfg.InstallAt(a.cliSetupPath(), a.cliSetupPort()); err != nil {
-		a.writeCodexSetupError(w, err)
-		return
-	}
-	status := a.codexStatus()
-	if status.Condition != "ready" {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "Codex configuration did not verify", "codex": status})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"codex": status})
-}
-
 // codexConnectRefused is the one place that decides whether this Switcher
 // may point Codex at itself: not while it is handed back. The status offers
 // nothing it refuses, and the routes refuse it. Hand-back's own way back
@@ -388,12 +348,33 @@ func (a *API) codexConnectRefused() error {
 	return nil
 }
 
-// codexStatus is Codex's status with only what this Switcher will do
-// offered.
-func (a *API) codexStatus() codexcfg.Status {
-	status := codexcfg.Check(a.cliSetupPath(), a.cliSetupPort())
-	if a.codexConnectRefused() != nil {
-		status.InstallAction = ""
+// composeCodexStatus runs under the same hand-back lock as the edit.
+func (a *API) composeCodexStatus() cliSetupConfig {
+	status := cliSetupConfig{Status: codexcfg.Check(a.cliSetupPath(), a.cliSetupPort()), Scope: "inspected_user_file"}
+	status.HandedBack = a.codexConnectRefused() != nil
+	if status.HandedBack {
+		status.Offers = slices.DeleteFunc(status.Offers, func(o codexcfg.Offer) bool {
+			return o.Route == "install" || o.Route == "reselect"
+		})
+		for i := range status.Offers {
+			status.Offers[i].Outcome.HandedBack = true
+		}
+	}
+	return status
+}
+
+const setupBusy = "Switcher is changing the setup on this computer."
+
+func (a *API) codexStatus() cliSetupConfig {
+	if a.Handback == nil {
+		return a.composeCodexStatus()
+	}
+	var status cliSetupConfig
+	if !a.Handback.WithStableSetup(func() { status = a.composeCodexStatus() }) {
+		status = otherCLIConfig("busy", "inspected_user_file")
+		status.Offers = []codexcfg.Offer{}
+		status.Refusal = setupBusy
+		status.HandedBack = a.handedBack()
 	}
 	return status
 }
@@ -411,37 +392,51 @@ func (a *API) writeCodexSetupError(w http.ResponseWriter, err error) {
 	writeJSON(w, code, map[string]string{"error": codexcfg.Explain(err, codexcfg.Check(a.cliSetupPath(), a.cliSetupPort()))})
 }
 
-func (a *API) codexSetupResult(w http.ResponseWriter, err error) {
-	if err != nil {
-		a.writeCodexSetupError(w, err)
+// Gate, edit and read-back are one operation with respect to hand-back.
+// Its own reversal calls Install directly while still handed back.
+func (a *API) changeCodex(w http.ResponseWriter, r *http.Request, connect bool, edit func() error) {
+	if !loopbackOnly(w, r) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"codex": a.codexStatus()})
+	run := func() {
+		if connect {
+			if err := a.codexConnectRefused(); err != nil {
+				a.writeCodexSetupError(w, err)
+				return
+			}
+		}
+		if err := edit(); err != nil {
+			a.writeCodexSetupError(w, err)
+			return
+		}
+		status := a.composeCodexStatus()
+		if connect && status.Condition != "ready" {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "Codex configuration did not verify", "codex": status})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"codex": status})
+	}
+	if a.Handback == nil {
+		run()
+	} else if !a.Handback.WithStableSetup(run) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": setupBusy})
+	}
+}
+
+func (a *API) handleCLISetupInstall(w http.ResponseWriter, r *http.Request) {
+	a.changeCodex(w, r, true, func() error { return codexcfg.InstallAt(a.cliSetupPath(), a.cliSetupPort()) })
 }
 
 func (a *API) handleCLISetupReselect(w http.ResponseWriter, r *http.Request) {
-	if !loopbackOnly(w, r) {
-		return
-	}
-	if err := a.codexConnectRefused(); err != nil {
-		a.writeCodexSetupError(w, err)
-		return
-	}
-	a.codexSetupResult(w, codexcfg.ReselectAt(a.cliSetupPath(), a.cliSetupPort()))
+	a.changeCodex(w, r, true, func() error { return codexcfg.ReselectAt(a.cliSetupPath(), a.cliSetupPort()) })
 }
 
 func (a *API) handleCLISetupRestore(w http.ResponseWriter, r *http.Request) {
-	if !loopbackOnly(w, r) {
-		return
-	}
-	a.codexSetupResult(w, codexcfg.Uninstall(a.cliSetupPath()))
+	a.changeCodex(w, r, false, func() error { return codexcfg.Uninstall(a.cliSetupPath()) })
 }
 
 func (a *API) handleCLISetupRemoveLegacy(w http.ResponseWriter, r *http.Request) {
-	if !loopbackOnly(w, r) {
-		return
-	}
-	a.codexSetupResult(w, codexcfg.UninstallLegacy(a.cliSetupPath()))
+	a.changeCodex(w, r, false, func() error { return codexcfg.UninstallLegacy(a.cliSetupPath()) })
 }
 
 // LocalOnly guards the API against other websites: it rejects requests
