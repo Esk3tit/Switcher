@@ -3202,6 +3202,7 @@ function cliSetupRowHTML(client) {
     misconfigured: 'Switcher entry differs from this server',
     pending: 'An interrupted change is waiting',
     conflict: 'Switcher cannot edit this config safely',
+    multiline_string: 'Config has a multiline string',
   };
   // An older Switcher's entry has Codex ask for a login of its own.
   const outdated = codex && client.configuration?.outdated === true;
@@ -3241,20 +3242,26 @@ function cliSetupRowHTML(client) {
       detail = `The inspected user file points to ${client.configuration.expected_url}. Native login and request routing have not been tested.`;
     } else if (condition === 'invalid' || condition === 'unreadable') {
       detail = 'Fix the inspected config manually, then check again.';
+    } else if (condition === 'multiline_string') {
+      detail = 'Switcher does not edit a config.toml with a string in three quotes, such as developer_instructions, and changed nothing. Write that string on one line, with \\n for line breaks, then check again; or change the provider settings yourself.';
     } else if (condition === 'missing') {
       detail = 'Configure Codex user settings for this Switcher listener.';
     } else if (condition === 'not_selected') {
       detail = client.configuration.ownership === 'legacy_candidate'
         ? 'Codex uses another provider; an older Switcher’s entry is still in the file. Removing it keeps that provider.'
-        : 'Codex uses another provider; Switcher’s entry is still in the file. Select Switcher again to use it, or restore the previous setup to take the entry out and keep that provider.';
+        : client.configuration.install_action === 'reselect'
+          ? 'Codex uses another provider; Switcher’s entry is still in the file. Select Switcher again to use it, or restore the previous setup to take the entry out and keep that provider.'
+          : 'Codex has no provider line, so it does not use Switcher; Switcher’s entry is still in the file. Restoring the previous setup takes the entry out.';
     } else if (condition === 'other_provider') {
       detail = 'Codex uses another provider and Switcher is not in the file. Configure Codex only if it should use Switcher.';
     } else if (condition === 'misconfigured') {
       detail = 'The inspected user file does not currently select this Switcher listener.';
     } else if (condition === 'pending') {
-      detail = 'A change to Codex’s config stopped partway; checking did not touch the file. Resume finishes it. If you have since chosen another provider or taken Switcher out, Resume changes nothing and says so.';
+      detail = client.configuration.pending_operation === 'restore'
+        ? 'Undoing Switcher’s setup stopped partway; checking did not touch the file. Resume finishes it: Switcher’s entry goes, and Codex gets its previous provider back, or keeps one you have chosen since.'
+        : `${{ update: 'Updating Switcher’s entry', reselect: 'Selecting Switcher again' }[client.configuration.pending_operation] || 'Setting Codex up'} stopped partway; checking did not touch the file. Resume finishes it. If you have chosen another provider since, Resume changes nothing and says so.`;
     } else if (condition === 'conflict') {
-      detail = 'Nothing was changed. If Switcher’s own lines in config.toml were edited, put them back, or remove both: the model_provider = "switcher" line and the [model_providers.switcher] table. Then check again.';
+      detail = 'Nothing was changed. If Switcher’s own lines in config.toml were edited, put them back and check again. Or remove both, the model_provider = "switcher" line and the [model_providers.switcher] table: then nothing of Switcher’s is left, and Codex uses Switcher again only if you configure it.';
     }
     if (outdated && condition === 'misconfigured') {
       detail = client.configuration.ownership === 'legacy_candidate'

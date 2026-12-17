@@ -198,9 +198,19 @@ func TestTheSkillKeepsTheUsersCodexChoice(t *testing.T) {
 		"It cannot be taken back to the older entry: a later `switcher setup codex --undo --json` removes Switcher's entry and gives Codex back the provider it had before Switcher was first set up.",
 		"`install_action: \"reselect\"` is `switcher setup codex --reselect --json`",
 		"`restore_action: \"restore\"` is `switcher setup codex --undo --json`",
+		"connect Codex to Switcher again (`switcher setup codex`, `--reselect`) only when the user explicitly asks for that",
+		"Removed: nothing of Switcher's is left, so do not run setup or `--reselect`",
+		"`condition: \"multiline_string\"` (error \"has a multiline string\") is not an edit of Switcher's lines",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the skill lacks %q", want)
+		}
+	}
+	// After the user removed Switcher's lines, running the interrupted command
+	// again would set Codex up anew.
+	for _, never := range []string{"or to remove both, the `model_provider = \"switcher\"` line and the `[model_providers.switcher]` table; then run the same command again"} {
+		if strings.Contains(text, never) {
+			t.Errorf("the skill still says %q", never)
 		}
 	}
 }

@@ -380,7 +380,7 @@ assert.doesNotMatch(pendingRow, /Config status unknown/);
 const conflictRow = cliContext.cliSetupRowHTML({ ...codexEvidence,
   configuration: { condition: 'conflict', ownership: 'conflict' } });
 assert.match(conflictRow, /Switcher cannot edit this config safely/);
-assert.match(conflictRow, /remove both: the model_provider = &quot;switcher&quot; line and the \[model_providers.switcher\] table/);
+assert.match(conflictRow, /remove both, the model_provider = &quot;switcher&quot; line and the \[model_providers.switcher\] table/);
 assert.doesNotMatch(conflictRow, /Config status unknown|data-cli-action="(configure|update|reselect|restore)"/);
 const movedOn = cliContext.cliSetupRowHTML({ ...codexEvidence,
   configuration: { condition: 'not_selected', ownership: 'tracked', install_action: 'reselect', restore_action: 'restore' } });
@@ -388,6 +388,29 @@ assert.match(movedOn, /Codex uses another provider; Switcher’s entry is still 
 assert.match(cliContext.cliSetupRowHTML({ ...codexEvidence,
   configuration: { condition: 'other_provider', ownership: 'none', install_action: 'configure' } }),
   /Codex uses another provider and Switcher is not in the file/);
+// Resume's promise is the one its operation keeps: an undo still takes
+// Switcher's entry out after the user chose another provider.
+const pendingUndo = cliContext.cliSetupRowHTML({ ...codexEvidence,
+  configuration: { condition: 'pending', ownership: 'pending', pending_operation: 'restore' } });
+assert.match(pendingUndo, /Undoing Switcher’s setup stopped partway/);
+assert.match(pendingUndo, /Switcher’s entry goes, and Codex gets its previous provider back, or keeps one you have chosen since/);
+assert.doesNotMatch(pendingUndo, /changes nothing/);
+assert.match(pendingUndo, /data-cli-action="restore">Resume Codex change/);
+assert.match(cliContext.cliSetupRowHTML({ ...codexEvidence,
+  configuration: { condition: 'pending', ownership: 'pending', pending_operation: 'install' } }), /Setting Codex up stopped partway/);
+// Only an offered action is recommended: without a provider line there is
+// no reselect.
+const noLine = cliContext.cliSetupRowHTML({ ...codexEvidence,
+  configuration: { condition: 'not_selected', ownership: 'tracked', restore_action: 'restore' } });
+assert.doesNotMatch(noLine, /Select Switcher again|data-cli-action="reselect"/);
+assert.match(noLine, /Restoring the previous setup takes the entry out/);
+// Removing Switcher's lines is not offered as the way past a multiline string.
+const multiline = cliContext.cliSetupRowHTML({ ...codexEvidence,
+  configuration: { condition: 'multiline_string', ownership: 'conflict' } });
+assert.match(multiline, /Config has a multiline string/);
+assert.match(multiline, /Write that string on one line/);
+assert.doesNotMatch(multiline, /remove both|data-cli-action="(configure|update|reselect|restore)"/);
+assert.match(conflictRow, /Codex uses Switcher again only if you configure it/);
 const informationalClient = {
   id: 'claude-code', name: 'Claude Code', capability: 'information_only',
   stage: 'protocol_validation_pending', configuration: { condition: 'not_checked' },

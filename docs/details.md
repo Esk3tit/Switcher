@@ -568,7 +568,13 @@ Setup, update, select-again, undo and hand-back follow four rules:
    - Both of Switcher's settings are gone: the record is dropped.
    An invalid config.toml is reported as invalid and the record kept. A
    command that fails forgets nothing, and hand-back only looks: it drops
-   a record only when Switcher's table is gone.
+   a record only when Switcher's table is gone. The status
+   (`switcher setup --json`, Settings → CLI setup) shows what the next
+   command will find: `pending` only while something of the change is left
+   to finish, `conflict` (with `pending_operation`) while Switcher's lines
+   are edited, and once both settings are gone, the file as it is, never an
+   offer to resume. Connecting Codex to Switcher again is always your
+   explicit choice.
 4. **Check before saving.** Before writing, Switcher compares the file
    before and after the edit and refuses to save unless the result is at
    most 4 MiB, every other setting parses to the same value, every other
@@ -580,10 +586,11 @@ When Switcher refuses, it says why and changes nothing:
 
 | Message | Way out |
 | --- | --- |
-| Codex configuration changed or cannot be safely edited, so nothing was changed. If Switcher's lines in it were edited, put them back, or remove both: the `model_provider = "switcher"` line and the `[model_providers.switcher]` table | Put the lines back as they were, or delete both, then run the command again. |
-| Codex selects another provider, so nothing was changed; select Switcher again only if Codex should use it | Nothing to fix: Codex keeps your provider. `switcher setup codex --reselect` uses Switcher again; `--undo` takes Switcher's table out. |
+| Codex configuration changed or cannot be safely edited, so nothing was changed. If Switcher's lines in it were edited, put them back, or remove both: the `model_provider = "switcher"` line and the `[model_providers.switcher]` table | Put the lines back as they were and run the command again. Or delete both: nothing of Switcher's is left to finish, and Codex uses Switcher again only if you set it up again. |
+| Codex selects another provider, so nothing was changed; select Switcher again only if Codex should use it | Nothing to fix: Codex keeps your provider. To use Switcher again, take the action the status offers: Select Switcher again (`--reselect`) needs a `model_provider` line to replace; without one, undo (`--undo`) and set Codex up again. |
+| Codex's config.toml has a multiline string (three quotes, such as `developer_instructions = """..."""`), which Switcher does not edit, so nothing was changed | Status `multiline_string`. Switcher cannot tell its lines from a string's, so it edits no file with one; removing Switcher's lines does not help. Write the string on one line, with `\n` for line breaks, and run the command again, or change the provider settings yourself. |
 | Codex's configuration changed after an interrupted change and no longer has Switcher in it, so nothing was changed; set Codex up again only if it should use Switcher | Nothing to fix. `switcher setup codex` sets it up anew. |
-| Fix the existing Codex configuration before configuring Switcher | config.toml is not valid TOML; fix it, then run the command again. |
+| Fix the existing Codex configuration before configuring Switcher | config.toml is not valid TOML (an unfinished multiline string too); fix it, then run the command again. |
 
 Hand-back gives the same way out: "fix it, or remove both of Switcher's
 settings yourself".

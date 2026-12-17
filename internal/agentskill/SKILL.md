@@ -265,8 +265,11 @@ on`), `menu_usage_bars`,
   only if the user asked for that); `restore_action: "remove_legacy"` is
   `switcher setup codex --remove-legacy --json` (keeps their choice; follow
   it with `switcher setup codex --json` only if they asked for Switcher).
-  With `condition: "pending"` a change was
-  interrupted: finish it the way it was going, by `pending_operation`:
+  Run only what the status offers, and connect Codex to Switcher again
+  (`switcher setup codex`, `--reselect`) only when the user explicitly asks
+  for that. With `condition: "pending"` a change was
+  interrupted and something of it is left: finish it the way it was going,
+  by `pending_operation`:
   `restore` (an undo) with `switcher setup codex --undo --json`, `reselect`
   with `switcher setup codex --reselect --json`, `install` or `update` with
   `switcher setup codex --json`; any other command would reverse it. If that
@@ -277,13 +280,24 @@ on`), `menu_usage_bars`,
   command would now override their choice. Do not repeat it. Run
   `switcher setup --json`, tell the user which provider is selected, and
   set Codex up again only if they ask. If it fails with "changed or cannot
-  be safely edited" (also `condition: "conflict"`), someone edited
-  Switcher's own lines: nothing was changed and an interrupted change stays
-  pending. Show the user those lines and ask whether to put them back or to
-  remove both, the `model_provider = "switcher"` line and the
-  `[model_providers.switcher]` table; then run the same command again. Do
-  not edit config.toml yourself. "Fix the existing Codex configuration"
-  means the file is not valid TOML; the user fixes it.
+  be safely edited" (`condition: "conflict"`; with `pending_operation` an
+  interrupted change is still on record), someone edited Switcher's own
+  lines: nothing was changed. Show the user those lines and ask whether to
+  put them back or to remove both, the `model_provider = "switcher"` line
+  and the `[model_providers.switcher]` table. Put back: run
+  `switcher setup --json` and do what it offers. Removed: nothing of
+  Switcher's is left, so do not run setup or `--reselect`; run
+  `switcher setup --json`, tell the user Codex no longer uses Switcher,
+  and connect it again only if they ask. Do not edit config.toml yourself.
+  `condition: "multiline_string"` (error "has a multiline string") is not
+  an edit of Switcher's lines: config.toml holds a string in three quotes,
+  such as `developer_instructions = """..."""`, and Switcher does not edit
+  such a file at all; removing Switcher's lines does not help. Tell the
+  user; the way on is to write that string on one line (`\n` for line
+  breaks) and ask again, or to change the provider settings by hand.
+  `condition: "invalid"` ("Fix the existing Codex configuration") means
+  the file is not valid TOML, an unfinished multiline string too; the user
+  fixes it.
   How Switcher edits config.toml, to explain a refusal: it adds and removes
   whole lines only (a last line without an ending gets one, which undo
   leaves); only the provider line and the table it wrote are its own, and
@@ -299,7 +313,8 @@ on`), `menu_usage_bars`,
   of its own to Switcher and never asks to sign in, so it needs no
   `codex login`; Codex's built-in image tool is then off. Other fields:
   `condition` (`ready`, `missing`, `not_selected`, `other_provider`,
-  `misconfigured`, `pending`, `conflict`, `invalid`), `scope`,
+  `misconfigured`, `pending`, `conflict`, `multiline_string`, `invalid`),
+  `pending_operation` (also beside `conflict`), `scope`,
   `expected_url`, `install_action` (`configure`, `update`, `reselect`),
   `restore_action` (`restore`, `remove_legacy`).
 
