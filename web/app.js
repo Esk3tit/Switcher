@@ -3287,8 +3287,7 @@ function cliSetupRowHTML(client) {
     } else if (condition === 'misconfigured') {
       detail = config.base_url
         ? `Switcher’s entry in the file points to ${config.base_url}, not to this Switcher (${config.expected_url}).`
-        : config.provider_known ? 'Switcher has no entry in the file.'
-          : `Switcher’s entry in the file does not point to this Switcher (${config.expected_url}).`;
+        : 'Switcher has no entry in the file.';
     } else if (condition === 'busy') {
       detail = '';
     } else if (condition === 'stop_once') {
@@ -3358,7 +3357,6 @@ function bindCLISetup(settingsPage) {
     const button = event.target.closest('button[data-cli-action]');
     if (!button || button.disabled) return;
     const route = button.dataset.cliAction;
-    if (!['install', 'reselect', 'restore', 'remove-legacy', 'test'].includes(route)) return;
     if (route === 'remove-legacy') {
       const yes = await confirmDialog({
         title: 'Remove legacy Codex setup?',

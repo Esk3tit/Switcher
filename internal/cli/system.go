@@ -79,9 +79,20 @@ func runSetup(c *ctx, args []string) error {
 	if err != nil {
 		return err
 	}
-	actions := 0
-	for _, enabled := range []bool{*undo, *test, *reselect, *legacy} {
-		if enabled {
+	path, actions := "/api/cli-setup/codex/install", 0
+	for _, action := range []struct {
+		chosen bool
+		path   string
+	}{
+		{*undo, "/api/cli-setup/codex/restore"},
+		{*test, "/api/cli-setup/codex/test"},
+		// Another provider was picked in Codex's config since setup.
+		{*reselect, "/api/cli-setup/codex/reselect"},
+		// An older Switcher's setup, left beside the current one.
+		{*legacy, "/api/cli-setup/codex/remove-legacy"},
+	} {
+		if action.chosen {
+			path = action.path
 			actions++
 		}
 	}
@@ -94,20 +105,6 @@ func runSetup(c *ctx, args []string) error {
 	if len(pos) == 1 {
 		if pos[0] != "codex" {
 			return usagef("only codex is configured by Switcher; Claude Code switches its own login with: switcher use <account>")
-		}
-		path := "/api/cli-setup/codex/install"
-		switch {
-		case *undo:
-			path = "/api/cli-setup/codex/restore"
-		case *test:
-			path = "/api/cli-setup/codex/test"
-		case *reselect:
-			// Codex is set up but another provider is selected in its
-			// config: select Switcher's again.
-			path = "/api/cli-setup/codex/reselect"
-		case *legacy:
-			// An older Switcher's Codex setup, left beside the current one.
-			path = "/api/cli-setup/codex/remove-legacy"
 		}
 		var answer json.RawMessage
 		if err := c.cl.call(http.MethodPost, path, nil, &answer); err != nil {
