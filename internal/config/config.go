@@ -45,9 +45,8 @@ func Dir() string {
 	return dir
 }
 
-// ResolveCodexConfigPath follows Codex's two different home rules. An
-// explicit home must already exist. In particular, link/.. means the
-// parent of the link target, so don't clean the override before resolving.
+// ResolveCodexConfigPath follows Codex's home rules: an explicit home must
+// exist, and link/.. is the link target's parent, so it is not cleaned first.
 func ResolveCodexConfigPath(getenv func(string) string) (string, error) {
 	root := getenv("CODEX_HOME")
 	var suffix string

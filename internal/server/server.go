@@ -375,11 +375,7 @@ func (a *API) handleCLISetup(w http.ResponseWriter, r *http.Request) {
 // It runs inside withStableSetup, like the edit it may follow.
 func (a *API) composeCodexStatus() cliSetupConfig {
 	if err := a.codexProfileError(); err != nil {
-		status := otherCLIConfig("unreadable", "not_inspected")
-		status.HandedBack = a.handedBack()
-		status.Offers = []codexcfg.Offer{}
-		status.Refusal = "Codex was not checked: " + err.Error()
-		return status
+		return a.codexRefusal("unreadable", "not_inspected", "Codex was not checked: "+err.Error())
 	}
 	status := cliSetupConfig{Status: codexcfg.Check(a.CodexConfigPath, a.cliSetupPort()), Scope: "inspected_user_file"}
 	if a.handedBack() {
@@ -406,11 +402,16 @@ func (a *API) withStableSetup(fn func()) bool {
 func (a *API) codexStatus() cliSetupConfig {
 	var status cliSetupConfig
 	if !a.withStableSetup(func() { status = a.composeCodexStatus() }) {
-		status = otherCLIConfig("busy", "inspected_user_file")
-		status.Offers = []codexcfg.Offer{}
-		status.Refusal = setupBusy
-		status.HandedBack = a.handedBack()
+		status = a.codexRefusal("busy", "inspected_user_file", setupBusy)
 	}
+	return status
+}
+
+func (a *API) codexRefusal(condition, scope, refusal string) cliSetupConfig {
+	status := otherCLIConfig(condition, scope)
+	status.Offers = []codexcfg.Offer{}
+	status.Refusal = refusal
+	status.HandedBack = a.handedBack()
 	return status
 }
 

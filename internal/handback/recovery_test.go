@@ -2,7 +2,6 @@ package handback
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,6 +9,7 @@ import (
 	"testing"
 
 	"switcher/internal/codexcfg"
+	"switcher/internal/store"
 )
 
 func TestDamagedRecord(t *testing.T) {
@@ -136,6 +136,21 @@ func TestDeleteFailureNeverReconnects(t *testing.T) {
 }
 
 func TestRollbackAdoptsRewrittenLogin(t *testing.T) {
+	f, m, acct := rotateLoginDuringRestore(t)
+	f.host.err = errors.New("later failure")
+	st, err := m.HandBack(t.Context())
+	if err == nil || st.HandedBack || f.accounts.adopted[acct.ID].RefreshToken != "rotated" {
+		t.Fatalf("rollback: %+v %v", st, err)
+	}
+	if _, err := os.Stat(codexcfg.AuthPath(f.codexPath)); !os.IsNotExist(err) {
+		t.Fatal("login remains")
+	}
+}
+
+// rotateLoginDuringRestore has Codex refresh the login it was given while a
+// later hand-back restores Desktop, after a full hand-back and set-up.
+func rotateLoginDuringRestore(t *testing.T) (*fixture, *Manager, store.Account) {
+	t.Helper()
 	f, m, acct := handedBackWithCodexLogin(t)
 	if _, err := m.SetUp(t.Context()); err != nil {
 		t.Fatal(err)
@@ -145,14 +160,19 @@ func TestRollbackAdoptsRewrittenLogin(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	f.host.err = errors.New("later failure")
-	st, err := m.HandBack(t.Context())
-	if err == nil || st.HandedBack || f.accounts.adopted[acct.ID].RefreshToken != "rotated" {
-		t.Fatalf("rollback: %+v %v", st, err)
+	return f, m, acct
+}
+
+// markIncomplete turns the finished hand-back record into one that stopped
+// halfway, and returns what it wrote.
+func markIncomplete(t *testing.T, f *fixture) string {
+	t.Helper()
+	file := filepath.Join(f.dir, "handback.json")
+	raw := strings.Replace(readText(t, file), `"handed_back"`, `"handing_back"`, 1)
+	if err := os.WriteFile(file, []byte(raw), 0600); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(codexcfg.AuthPath(f.codexPath)); !os.IsNotExist(err) {
-		t.Fatal("login remains")
-	}
+	return raw
 }
 
 type countInstalls struct {
@@ -165,14 +185,7 @@ func (c *countInstalls) Install() error { c.calls++; return c.Codex.Install() }
 func TestRetryNeverReinstallsDuringHandBack(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		f, _, _ := handedBackWithCodexLogin(t)
-		file := filepath.Join(f.dir, "handback.json")
-		var rec record
-		if err := json.Unmarshal([]byte(readText(t, file)), &rec); err != nil {
-			t.Fatal(err)
-		}
-		rec.Phase = "handing_back"
-		raw, _ := json.Marshal(rec)
-		os.WriteFile(file, raw, 0600)
+		markIncomplete(t, f)
 		watched := &countInstalls{Codex: f.codex}
 		f.codex = watched
 		if fail {
@@ -217,11 +230,8 @@ func TestReversalReinstallsOnlyAfterClearingRecord(t *testing.T) {
 
 func TestRetryChecksLoginProfileBeforeTakingItBack(t *testing.T) {
 	f, _, _ := handedBackWithCodexLogin(t)
+	before := markIncomplete(t, f)
 	file := filepath.Join(f.dir, "handback.json")
-	before := strings.Replace(readText(t, file), `"handed_back"`, `"handing_back"`, 1)
-	if err := os.WriteFile(file, []byte(before), 0600); err != nil {
-		t.Fatal(err)
-	}
 	original := f.codex
 	other := filepath.Join(codexTempDir(t), "config.toml")
 	f.codex = CodexFiles(other, 8787, nil)
@@ -238,15 +248,7 @@ func TestRetryChecksLoginProfileBeforeTakingItBack(t *testing.T) {
 }
 
 func TestRollbackCannotReclaimChangedLogin(t *testing.T) {
-	f, m, acct := handedBackWithCodexLogin(t)
-	if _, err := m.SetUp(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	f.desktop.onRestore = func() {
-		if err := os.WriteFile(codexcfg.AuthPath(f.codexPath), []byte(`{"tokens":{"id_token":"`+idToken(acct.Email)+`","access_token":"new","refresh_token":"rotated","account_id":"acct"}}`), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	f, m, _ := rotateLoginDuringRestore(t)
 	f.host.err = errors.New("later failure")
 	f.accounts.adoptErr = errors.New("adopt failed")
 	st, err := m.HandBack(t.Context())

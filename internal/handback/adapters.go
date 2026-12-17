@@ -2,7 +2,6 @@ package handback
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"switcher/internal/codexcfg"
@@ -16,7 +15,7 @@ import (
 // at the Switcher listening on port.
 func CodexFiles(configPath string, port int, pathErr error) Codex {
 	if configPath == "" && pathErr == nil {
-		pathErr = errors.New("Codex profile unavailable")
+		pathErr = errNoProfile
 	}
 	return codexFiles{configPath, port, pathErr}
 }

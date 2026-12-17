@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -330,15 +331,14 @@ func (m *Manager) save(rec *record) error {
 
 const loginWarning = "Codex may still hold a Switcher account's login."
 
+var errNoProfile = errors.New("Codex profile unavailable")
+
 // checkProfile runs before changing anything on recovery or reversal. Older
 // records lack a path and refer to the profile of this running Switcher.
 func (m *Manager) checkProfile(rec *record) (skip string, err error) {
-	var current string
-	var resolveErr error
+	current, resolveErr := "", errNoProfile
 	if m.deps.Codex != nil {
 		current, resolveErr = m.deps.Codex.Profile()
-	} else {
-		resolveErr = errors.New("Codex profile unavailable")
 	}
 	bound := rec.CodexConfig != "" || rec.CodexLogin != ""
 	if rec.CodexPath != "" {
@@ -497,14 +497,9 @@ func (m *Manager) HandBack(ctx context.Context) (Status, error) {
 		}
 		if rec.CodexConfig != "" && skip == "" {
 			result, reinstallErr := m.reconnect()
-			replaced := false
-			for i, step := range steps {
-				if step.Tool == "codex" && step.Outcome != "failed" {
-					steps[i] = result
-					replaced = true
-				}
-			}
-			if !replaced {
+			if i := slices.IndexFunc(steps, func(s Step) bool { return s.Tool == "codex" && s.Outcome != "failed" }); i >= 0 {
+				steps[i] = result
+			} else {
 				steps = append(steps, result)
 			}
 			if reinstallErr != nil {
@@ -750,8 +745,7 @@ func (m *Manager) SetUp(ctx context.Context) (Status, error) {
 	defer m.endTransition()
 	m.mu.Lock()
 	if m.rec == nil {
-		m.last = nil
-		m.lastPath = ""
+		m.last, m.lastPath = nil, ""
 		m.mu.Unlock()
 		return Status{AlreadyOff: true, Steps: []Step{}}, nil
 	}
@@ -764,8 +758,9 @@ func (m *Manager) SetUp(ctx context.Context) (Status, error) {
 		steps = append(steps, Step{Tool: tool, Outcome: outcome, Message: message})
 	}
 	failure := func(tool, message string, err error) {
-		note(tool, "failed", message+": "+err.Error())
-		failed = append(failed, message+": "+err.Error())
+		message += ": " + err.Error()
+		note(tool, "failed", message)
+		failed = append(failed, message)
 	}
 
 	if rec.Phase == "damaged" {

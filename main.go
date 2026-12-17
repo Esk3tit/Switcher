@@ -303,9 +303,8 @@ func run(port, desktopRelayPort int) {
 	if localpeer.Enforced() {
 		log.Printf("serving this user's programs only; other accounts on this computer, root included, are refused (%s=1 lifts this, %s=root for root alone)", localpeer.AllowOthersEnv, localpeer.AllowOthersEnv)
 	}
-	// The port only excludes servers on the same listener. Hand-back and
-	// accounts are shared by every port using this directory. CLOEXEC
-	// releases the lock only when the replacement image actually starts.
+	// Servers on other ports share this directory's accounts and hand-back.
+	// CLOEXEC releases the lock only once a replacement image starts.
 	dir := config.Dir()
 	lock, err := unix.Open(filepath.Join(dir, ".server.lock"), unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
 	if err != nil {

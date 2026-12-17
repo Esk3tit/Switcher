@@ -191,17 +191,16 @@ func setupCommand(c *ctx, name string, args []string) error {
 		return err
 	}
 	if legacy || undo {
-		explicit := false
+		// SWITCHER_URL is ignored here; only an explicit --url is checked.
+		remote := false
 		fs.Visit(func(f *flag.Flag) {
 			if f.Name == "url" {
-				explicit = true
+				u, err := url.Parse(c.url)
+				remote = err != nil || !loopback(u.Hostname())
 			}
 		})
-		if explicit {
-			u, e := url.Parse(c.url)
-			if e != nil || !loopback(u.Hostname()) {
-				return usagef("Codex removal is local and does not accept a remote --url")
-			}
+		if remote {
+			return usagef("Codex removal is local and does not accept a remote --url")
 		}
 		return removeCodex(c, configPath, legacy)
 	}
