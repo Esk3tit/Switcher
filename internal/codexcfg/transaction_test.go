@@ -266,8 +266,15 @@ func TestCodexJournalRecoversInterruptedOperations(t *testing.T) {
 				err = Uninstall(path)
 			}
 			codexFault = func(string) error { return nil }
-			if err == nil || Check(path, 8787).Condition != "pending" {
-				t.Fatalf("interruption not observable: %v, %+v", err, Check(path, 8787))
+			// A setup stopped before it wrote, or an undo after, left nothing to
+			// resume: the status is the file's, and the record waits for the
+			// next command to drop it.
+			want := "pending"
+			if tc.operation == "install" && tc.stage == "journal_prepared" || tc.operation == "restore" && tc.stage == "config_replaced" {
+				want = "other_provider"
+			}
+			if st := Check(path, 8787); err == nil || st.Condition != want || !hasRecord(path) {
+				t.Fatalf("interruption not observable: %v, %+v", err, st)
 			}
 			switch tc.operation {
 			case "install":
@@ -369,8 +376,9 @@ func TestCodexDetectsExternalEditBeforeRename(t *testing.T) {
 	if got := read(t, path); got != want {
 		t.Fatalf("external edit was overwritten: %q", got)
 	}
-	if got := Check(path, 8787).Condition; got != "pending" {
-		t.Fatalf("interrupted transaction was hidden: %s", got)
+	// Nothing of Switcher's was written, so the status is the user's file.
+	if got := Check(path, 8787).Condition; got != "other_provider" || !hasRecord(path) {
+		t.Fatalf("status after the refused setup: %s", got)
 	}
 }
 

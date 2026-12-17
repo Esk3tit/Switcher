@@ -33,6 +33,9 @@ import (
 // Codex is Switcher's Codex setup, codexcfg in production.
 type Codex interface {
 	Check() codexcfg.Status
+	// Recover is Check once an interrupted change is over, for undoing the
+	// setup next. Only the record of an entry that is gone changes.
+	Recover() (codexcfg.Status, error)
 	Install() error
 	Uninstall() error
 	UninstallLegacy() error
@@ -331,7 +334,7 @@ func (m *Manager) HandBack(ctx context.Context) (Status, error) {
 		m.mu.Lock()
 		m.last = steps
 		m.mu.Unlock()
-		return m.Status(), fmt.Errorf("%s: %w; nothing was handed back", tool, err)
+		return m.Status(), &notHandedBack{tool: tool, err: err}
 	}
 	checkpoint := func() error {
 		if err := m.save(&rec); err != nil {
@@ -431,10 +434,16 @@ func (m *Manager) HandBack(ctx context.Context) (Status, error) {
 
 func (m *Manager) handBackCodex(ctx context.Context, rec *record, checkpoint func() error, note func(tool, outcome, message string), undo *[]func() error) error {
 	c := m.deps.Codex
-	status := c.Check()
+	// A stopped undo is finished as one, so setting Switcher up again does
+	// not bring the entry back.
+	undoing := c.Check().PendingOperation == "restore"
+	status, err := c.Recover()
+	if err != nil {
+		return codexConfigError(err, c.Check())
+	}
 	// Only a Codex that used Switcher is pointed at it again afterwards; an
 	// entry the user had switched away from is just removed.
-	inUse := status.Condition == "ready" || status.Condition == "misconfigured"
+	inUse := !undoing && (status.Condition == "ready" || status.Condition == "misconfigured")
 	uninstall := func(kind string, run func() error) error {
 		if inUse {
 			rec.CodexConfig = kind
@@ -455,18 +464,24 @@ func (m *Manager) handBackCodex(ctx context.Context, rec *record, checkpoint fun
 		if err := uninstall("tracked", c.Uninstall); err != nil {
 			return err
 		}
-		note("codex", "done", "Codex uses its previous provider again.")
+		note("codex", "done", "Switcher's entry is gone. "+codexcfg.Selection(c.Check()))
 	case status.Ownership == "legacy_candidate":
 		if err := uninstall("legacy", c.UninstallLegacy); err != nil {
 			return err
 		}
-		note("codex", "done", "Switcher's entry is gone from Codex's config; Codex uses OpenAI directly.")
-	case status.Condition == "pending" || status.Condition == "conflict" || status.Condition == "invalid":
-		return errors.New("Codex's config.toml changed outside Switcher or is invalid; fix it, or remove the [model_providers.switcher] entry yourself")
+		note("codex", "done", "The older Switcher entry is gone. "+codexcfg.Selection(c.Check()))
+	case status.Condition == "triple_quotes":
+		return codexConfigError(&codexcfg.TripleQuotesError{Line: status.Line}, status)
+	case status.Condition == "invalid":
+		return codexConfigError(codexcfg.ErrInvalidConfig, status)
+	case status.Condition == "conflict":
+		return codexConfigError(codexcfg.ErrConfigConflict, status)
+	case undoing:
+		note("codex", "done", "Switcher's entry is gone. "+codexcfg.Selection(status))
 	case rec.CodexConfig != "":
-		note("codex", "unchanged", "Codex still uses its previous provider; setting Switcher up again points it at Switcher.")
+		note("codex", "unchanged", "Codex was not using Switcher. "+codexcfg.Selection(status))
 	default:
-		note("codex", "unchanged", "Codex was not set up to use Switcher.")
+		note("codex", "unchanged", strings.TrimSpace("Codex was not set up to use Switcher. "+codexcfg.Selection(status)))
 	}
 
 	login, err := c.ReadLogin()
@@ -519,6 +534,35 @@ func (m *Manager) handBackCodex(ctx context.Context, rec *record, checkpoint fun
 	note("codex-login", "done", "Codex is now logged in as "+account.Email+" and refreshes that login itself.")
 	return nil
 }
+
+// notHandedBack is a failed hand-back: the tool, what went wrong, and that
+// nothing was handed back.
+type notHandedBack struct {
+	tool string
+	err  error
+}
+
+func (e *notHandedBack) Error() string {
+	return e.tool + ": " + strings.TrimSuffix(e.err.Error(), ".") + "; nothing was handed back"
+}
+
+func (e *notHandedBack) Unwrap() error { return e.err }
+
+// codexConfigError is a refused Codex change in the words the server uses
+// too (codexcfg.Explain): what happened, its cause, and what config.toml
+// selects as read back. The error itself stays wrapped.
+func codexConfigError(err error, status codexcfg.Status) error {
+	return &codexError{err, status}
+}
+
+type codexError struct {
+	err    error
+	status codexcfg.Status
+}
+
+func (e *codexError) Error() string { return codexcfg.Explain(e.err, e.status) }
+
+func (e *codexError) Unwrap() error { return e.err }
 
 // SetUp redoes what the hand-back undid and lets Switcher use its accounts
 // again. A step that fails is reported; the rest still run, and that tool
@@ -620,9 +664,9 @@ func (m *Manager) setUp(ctx context.Context) ([]string, error) {
 	}
 	if rec.CodexConfig != "" && m.deps.Codex != nil {
 		if err := m.deps.Codex.Install(); err != nil {
-			failure("codex", "Could not point Codex at Switcher again", err)
+			failure("codex", "Codex was not pointed at Switcher", codexConfigError(err, m.deps.Codex.Check()))
 		} else {
-			note("codex", "done", "Codex uses Switcher again.")
+			note("codex", "done", codexcfg.Selection(m.deps.Codex.Check()))
 		}
 	}
 	if err := m.save(nil); err != nil {

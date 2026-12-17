@@ -265,16 +265,72 @@ on`), `menu_usage_bars`,
   only if the user asked for that); `restore_action: "remove_legacy"` is
   `switcher setup codex --remove-legacy --json` (keeps their choice; follow
   it with `switcher setup codex --json` only if they asked for Switcher).
-  With `condition: "pending"` a change was
-  interrupted: finish it the way it was going, by `pending_operation`:
+  Run only what the status offers, and connect Codex to Switcher again
+  (`switcher setup codex`, `--reselect`) only when the user explicitly asks
+  for that. Switcher's Codex messages state facts only: what happened and
+  which provider config.toml selects, read back from the file ("Codex's
+  config.toml selects \"ollama\"."). They never name a next step; the next
+  step comes only from `switcher setup --json` (`install_action`,
+  `restore_action`, `pending_operation`). After any refusal or result,
+  tell the user the facts and read the status again before running
+  anything else. With `handed_back: true` Switcher is handed back: it
+  offers no `install_action` and refuses setup and `--reselect`; Codex is
+  pointed at Switcher again only by `switcher hand-back off`, and only
+  when the user asks. A file that does not parse has no `provider_known`:
+  which provider it selects is unknown, so say that, not "no provider".
+  With
+  `condition: "pending"` a change was interrupted and something of it is
+  left: finish it the way it was going, by `pending_operation`:
   `restore` (an undo) with `switcher setup codex --undo --json`, `reselect`
   with `switcher setup codex --reselect --json`, `install` or `update` with
-  `switcher setup codex --json`; any other command would reverse it.
+  `switcher setup codex --json`; any other command would reverse it. If that
+  fails with "does not select Switcher" or "no longer has
+  Switcher in it", the user changed the file since (chose another provider,
+  wrote their old provider line differently, took Switcher out or deleted
+  the file): their file was left alone and nothing is pending any more, so
+  the same command would now override their choice. Do not repeat it. Run
+  `switcher setup --json`, tell the user which provider is selected, and
+  set Codex up again only if they ask. If it fails with "not as Switcher
+  wrote them" (`condition: "conflict"`; with `pending_operation` an
+  interrupted change is still on record), Switcher's own lines were
+  edited or the file has a form Switcher does not edit: nothing was
+  changed. Show the user Switcher's lines (the `model_provider = "switcher"`
+  line and the `[model_providers.switcher]` table) and say so; do not edit
+  config.toml yourself. When the user has changed the file, run
+  `switcher setup --json` and run only what it then offers.
+  `condition: "triple_quotes"` (error "three quote marks in a row on line
+  N", the line in `line`) is not an edit of Switcher's lines: config.toml
+  has `"""` or `'''` somewhere, in a multiline string such as
+  `developer_instructions = """..."""`, inside a comment, or inside another
+  string, and Switcher does not edit such a file at all, whatever else it
+  holds. Tell the user the line; nothing is offered while it is there.
+  `condition: "invalid"` ("is not valid TOML") means the file does not
+  parse, an unfinished multiline string too; nothing is offered.
+  How Switcher edits config.toml, to explain a refusal: it adds and removes
+  whole lines only (a last line without an ending gets one, which undo
+  leaves); only the provider line and the table it wrote are its own, and
+  comments the user puts below the table stay theirs; after an
+  interruption it compares its record with the file before acting and
+  writes nothing until then; and it checks the result before saving,
+  refusing anything that would change another setting or line. Three cases
+  it cannot tell apart: with a record from an older release, an edited
+  entry plus an edit elsewhere; a config.toml setup created, the user
+  deleted after an interruption, comes back when setup runs again; a table
+  copied in by hand identical to Switcher's counts as Switcher's.
   Switcher's entry says `requires_openai_auth = false`: Codex sends no login
   of its own to Switcher and never asks to sign in, so it needs no
   `codex login`; Codex's built-in image tool is then off. Other fields:
   `condition` (`ready`, `missing`, `not_selected`, `other_provider`,
-  `misconfigured`, `pending`, `conflict`, `invalid`), `scope`,
+  `misconfigured`, `pending`, `conflict`, `triple_quotes`, `invalid`,
+  `unreadable`), `pending_operation` (also beside `conflict`), `provider`
+  (the `model_provider` config.toml selects, read back; empty when it has
+  no such line), `provider_known` (true when the whole file parsed, so
+  `provider` is what it selects; absent when it did not parse and the
+  selection is unknown), `base_url` (the address in the file's
+  `[model_providers.switcher]` table, when it has one; `expected_url` is
+  this Switcher's own), `handed_back` (Switcher is handed back; nothing
+  points Codex at it), `line` (with `triple_quotes`, where the first three
+  quote marks are), `scope`,
   `expected_url`, `install_action` (`configure`, `update`, `reselect`),
   `restore_action` (`restore`, `remove_legacy`).
 

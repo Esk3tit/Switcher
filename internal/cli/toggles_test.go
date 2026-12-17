@@ -95,7 +95,7 @@ func (f *handbackFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.posts = append(f.posts, body["enabled"])
 		f.handedBack = body["enabled"]
-		steps := []map[string]string{{"tool": "codex", "outcome": "done", "message": "Codex uses its previous provider again."}}
+		steps := []map[string]string{{"tool": "codex", "outcome": "done", "message": "Switcher's entry is gone. Codex's config.toml selects \"openai\"."}}
 		json.NewEncoder(w).Encode(map[string]any{"handback": map[string]any{"handed_back": f.handedBack, "steps": steps}})
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -114,7 +114,7 @@ func TestHandBackNeedsYesAndReportsEachTool(t *testing.T) {
 		t.Fatal("handed back without --yes")
 	}
 	code, out, errOut := run(t, srv.URL, "", "hand-back", "on", "--yes")
-	if code != 0 || !strings.Contains(out, "✓ codex: Codex uses its previous provider again.") || !strings.Contains(out, "hand-back off") {
+	if code != 0 || !strings.Contains(out, "✓ codex: Switcher's entry is gone. Codex's config.toml selects \"openai\".") || !strings.Contains(out, "hand-back off") {
 		t.Fatalf("hand-back on: %d %q %q", code, out, errOut)
 	}
 	code, out, _ = run(t, srv.URL, "", "hand-back", "--json")

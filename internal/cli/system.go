@@ -98,13 +98,14 @@ func runSetup(c *ctx, args []string) error {
 		if err := c.cl.call(http.MethodPost, path, nil, &answer); err != nil {
 			return err
 		}
-		human := "Codex now uses Switcher."
-		if *reselect {
-			human = "Codex uses Switcher again."
-		} else if *legacy {
-			human = "Removed the older Switcher setup from Codex's config."
-		} else if *undo {
-			human = "Codex uses its previous provider again."
+		// What the file selects now, as Switcher read it back.
+		codex, _ := answer["codex"].(map[string]any)
+		provider, _ := codex["provider"].(string)
+		known, _ := codex["provider_known"].(bool)
+		url, _ := codex["base_url"].(string)
+		human := codexSelection(known, provider, url)
+		if *legacy || *undo {
+			human = strings.TrimSpace("Switcher's entry is gone. " + human)
 		} else if *test {
 			// One real request through Switcher's Codex route; the Codex CLI
 			// itself is not run.
@@ -135,6 +136,11 @@ func runSetup(c *ctx, args []string) error {
 				RestoreAction    string `json:"restore_action,omitempty"`
 				PendingOperation string `json:"pending_operation,omitempty"`
 				Outdated         bool   `json:"outdated,omitempty"`
+				Provider         string `json:"provider,omitempty"`
+				ProviderKnown    bool   `json:"provider_known,omitempty"`
+				BaseURL          string `json:"base_url,omitempty"`
+				Line             int    `json:"line,omitempty"`
+				HandedBack       bool   `json:"handed_back,omitempty"`
 			} `json:"configuration"`
 		} `json:"clients"`
 	}
@@ -151,17 +157,50 @@ func runSetup(c *ctx, args []string) error {
 		if state == "" || state == "not_checked" {
 			state = client.Stage
 		}
-		if client.Configuration.Outdated && state == "misconfigured" {
-			client.NextStep = "an older Switcher's entry: Codex asks for its own login; run switcher setup codex, then restart Codex"
-			if client.Configuration.InstallAction != "update" {
-				client.NextStep = "an older Switcher's entry: Codex asks for its own login; run switcher setup codex --remove-legacy, then switcher setup codex, then restart Codex"
+		if client.ID == "codex" {
+			// Facts only. What can be done next is in the --json status
+			// (install_action, restore_action, pending_operation).
+			config := client.Configuration
+			var facts []string
+			if config.Outdated && state == "misconfigured" {
+				facts = append(facts, "an older Switcher's entry, so Codex asks for its own login")
+				state = "needs update"
 			}
-			state = "needs update"
+			if state == "triple_quotes" {
+				facts = append(facts, fmt.Sprintf("three quote marks in a row on line %d; Switcher does not edit this file", config.Line))
+			}
+			if config.PendingOperation != "" {
+				facts = append(facts, "an interrupted "+map[string]string{"install": "setup", "update": "update", "reselect": "reselect", "restore": "undo"}[config.PendingOperation]+" is on record")
+			}
+			if selection := codexSelection(config.ProviderKnown, config.Provider, config.BaseURL); selection != "" {
+				facts = append(facts, strings.TrimSuffix(strings.TrimPrefix(selection, "Codex's config.toml "), "."))
+			}
+			if config.HandedBack {
+				facts = append(facts, "Switcher is handed back, so it does not point Codex at itself")
+			}
+			client.NextStep = strings.Join(facts, "; ")
 		}
 		rows = append(rows, []string{client.Name, strings.ReplaceAll(state, "_", " "), client.NextStep})
 	}
 	fmt.Fprintln(c.out, table(rows))
 	return nil
+}
+
+// codexSelection says which provider Codex's config.toml selects, as read
+// back from a file that parsed, with the address in the file; empty when
+// the file did not parse and the selection is unknown.
+func codexSelection(known bool, provider, url string) string {
+	switch {
+	case !known:
+		return ""
+	case provider == "switcher" && url != "":
+		return "Codex's config.toml selects Switcher (" + url + ")."
+	case provider == "switcher":
+		return "Codex's config.toml selects Switcher, with no [model_providers.switcher] table."
+	case provider == "":
+		return "Codex's config.toml has no model_provider line."
+	}
+	return fmt.Sprintf("Codex's config.toml selects %q.", provider)
 }
 
 func runStart(c *ctx, args []string) error {

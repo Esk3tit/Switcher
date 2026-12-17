@@ -23,6 +23,25 @@ type configFiles struct {
 	path string
 }
 
+// maxFileSize is the largest file Switcher reads, and so the largest it
+// writes: it could not recover from one it cannot read back.
+const maxFileSize = 4 << 20
+
+// syncFile and syncDir make a write durable before the next step relies on
+// it. The package's tests, which never lose power, replace them with no-ops
+// to stay quick: macOS flushes the whole disk for each.
+var (
+	syncFile = (*os.File).Sync
+	syncDir  = unix.Fsync
+)
+
+func checkSize(raw []byte) error {
+	if len(raw) > maxFileSize {
+		return fmt.Errorf("%w: file too large", ErrConfigConflict)
+	}
+	return nil
+}
+
 type expectedFile struct {
 	digest string
 	exists bool
@@ -60,7 +79,7 @@ func openConfigFiles(path string, create, locked bool) (*configFiles, error) {
 				return nil, err
 			}
 			if err == nil {
-				_ = unix.Fsync(dir)
+				_ = syncDir(dir)
 			}
 			child, openErr = unix.Openat(dir, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		}
@@ -130,11 +149,11 @@ func (f *configFiles) read(name string, private bool) ([]byte, bool, error) {
 	if err := f.checkFile(fd, private); err != nil {
 		return nil, false, err
 	}
-	raw, err := io.ReadAll(io.LimitReader(file, 4<<20+1))
-	if err != nil || len(raw) > 4<<20 {
-		return nil, false, fmt.Errorf("%w: config file too large or unreadable", ErrConfigConflict)
+	raw, err := io.ReadAll(io.LimitReader(file, maxFileSize+1))
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: config file unreadable", ErrConfigConflict)
 	}
-	return raw, true, nil
+	return raw, true, checkSize(raw)
 }
 
 func (f *configFiles) temp(data []byte) (string, error) {
@@ -153,7 +172,7 @@ func (f *configFiles) temp(data []byte) (string, error) {
 		_ = unix.Unlinkat(f.dir, name, 0)
 		return "", err
 	}
-	if err := file.Sync(); err != nil {
+	if err := syncFile(file); err != nil {
 		file.Close()
 		_ = unix.Unlinkat(f.dir, name, 0)
 		return "", err
@@ -166,6 +185,9 @@ func (f *configFiles) temp(data []byte) (string, error) {
 }
 
 func (f *configFiles) replace(name string, data []byte, expected ...expectedFile) error {
+	if err := checkSize(data); err != nil {
+		return err
+	}
 	if _, exists, err := f.read(name, name != f.base); err != nil {
 		return err
 	} else if exists && name == ".switcher.lock" {
@@ -190,7 +212,7 @@ func (f *configFiles) replace(name string, data []byte, expected ...expectedFile
 	if err := unix.Renameat(f.dir, tmp, f.dir, name); err != nil {
 		return err
 	}
-	return unix.Fsync(f.dir)
+	return syncDir(f.dir)
 }
 
 func (f *configFiles) remove(name string, expected ...expectedFile) error {
@@ -216,7 +238,7 @@ func (f *configFiles) remove(name string, expected ...expectedFile) error {
 	if err := unix.Unlinkat(f.dir, name, 0); err != nil {
 		return err
 	}
-	return unix.Fsync(f.dir)
+	return syncDir(f.dir)
 }
 
 func (f *configFiles) backupOnce(data []byte) error {
@@ -232,5 +254,5 @@ func (f *configFiles) backupOnce(data []byte) error {
 	if err := unix.Linkat(f.dir, tmp, f.dir, name, 0); err != nil {
 		return fmt.Errorf("%w: backup: %v", ErrConfigConflict, err)
 	}
-	return unix.Fsync(f.dir)
+	return syncDir(f.dir)
 }
