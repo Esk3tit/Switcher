@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,48 +12,52 @@ import (
 	"testing/synctest"
 )
 
+// The server runs 1.1.0 and its cached check says that is the newest.
 func TestUpdateInstallChecksThenConfirmsTheRunningVersion(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		code int
-		want string
+		name         string
+		checkFails   bool
+		latest       string // what a fresh check finds
+		installFails bool
+		after        string // the version running after the install
+		code         int
+		want         string
 	}{
-		{"restart drops POST", 0, `{"current":"1.2.0","from":"1.1.0"}`},
-		{"newer release during install", 0, `{"current":"1.10.0","from":"1.1.0"}`},
-		{"already current", 0, `"update_available":false`},
-		{"failed check", 1, "could not check for updates"},
-		{"failed install", 1, "bad signature"},
+		{name: "restart drops POST", latest: "1.2.0", after: "v1.2.0", want: `{"current":"1.2.0","from":"1.1.0"}`},
+		{name: "newer release during install", latest: "1.2.0", after: "1.10.0", want: `{"current":"1.10.0","from":"1.1.0"}`},
+		{name: "already current", latest: "1.1.0", want: `"update_available":false`},
+		{name: "failed check", checkFails: true, code: 1, want: "could not check for updates"},
+		{name: "failed install", latest: "1.2.0", installFails: true, code: 1, want: "bad signature"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
 			checked, installed := false, false
+			available := tc.latest != "1.1.0"
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				defer mu.Unlock()
 				switch r.Method + " " + r.URL.Path {
 				case "POST /api/update/check":
-					if tc.name == "failed check" {
+					if tc.checkFails {
 						http.Error(w, `{"error":"could not check for updates"}`, http.StatusServiceUnavailable)
 						return
 					}
 					checked = true
 				case "GET /api/update":
 					switch {
-					case !checked || tc.name == "already current":
+					case !checked:
 						io.WriteString(w, `{"current":"1.1.0","latest":"v1.1.0","update_available":false}`)
 					case !installed:
-						io.WriteString(w, `{"current":"1.1.0","latest":"v1.2.0","update_available":true}`)
-					case tc.name == "newer release during install":
-						io.WriteString(w, `{"current":"1.10.0"}`)
+						fmt.Fprintf(w, `{"current":"1.1.0","latest":"v%s","update_available":%t}`, tc.latest, available)
 					default:
-						io.WriteString(w, `{"current":"v1.2.0"}`)
+						fmt.Fprintf(w, `{"current":%q}`, tc.after)
 					}
 				case "POST /api/update":
-					if !checked || installed || tc.name == "already current" {
+					if !checked || installed || !available {
 						t.Error("unexpected install")
 					}
 					installed = true
-					if tc.name == "failed install" {
+					if tc.installFails {
 						http.Error(w, `{"error":"bad signature"}`, http.StatusInternalServerError)
 						return
 					}
@@ -70,32 +76,37 @@ func TestUpdateInstallChecksThenConfirmsTheRunningVersion(t *testing.T) {
 }
 
 func TestUpdateWaitsForTheExpectedVersion(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		reads := 0
-		got, err := waitForUpdate("1.3.0", func() (updateState, error) {
-			reads++
-			switch reads {
-			case 1:
-				return updateState{}, errNotRunning
-			case 2:
-				return updateState{Current: "1.2.0", Latest: "1.3.0"}, nil
-			default:
-				return updateState{Current: "1.3.0"}, nil
-			}
-		})
-		if err != nil || got != "1.3.0" || reads != 3 {
-			t.Fatalf("got %q after %d reads: %v", got, reads, err)
-		}
-		for _, current := range []string{"", "1.2.0"} {
-			_, err := waitForUpdate("1.3.0", func() (updateState, error) {
-				if current == "" {
-					return updateState{}, errNotRunning
+	type answer struct {
+		st  updateState
+		err error
+	}
+	refused := answer{err: errNotRunning}
+	for _, tc := range []struct {
+		name    string
+		answers []answer // the last one repeats
+		want    string
+		wantErr string
+	}{
+		{"restarts into it", []answer{refused, {st: updateState{Current: "1.2.0", Latest: "1.3.0"}}, {st: updateState{Current: "1.3.0"}}}, "1.3.0", ""},
+		{"never comes back", []answer{refused}, "", "timed out"},
+		{"stays on the old version", []answer{{st: updateState{Current: "1.2.0"}}}, "", "timed out"},
+		{"answers with an error", []answer{refused, {err: errors.New("bad signature")}}, "", "bad signature"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				reads := 0
+				got, err := waitForUpdate("1.3.0", func() (updateState, error) {
+					a := tc.answers[min(reads, len(tc.answers)-1)]
+					reads++
+					return a.st, a.err
+				})
+				if tc.wantErr == "" && (err != nil || got != tc.want || reads != len(tc.answers)) {
+					t.Fatalf("got %q after %d reads: %v", got, reads, err)
 				}
-				return updateState{Current: current}, nil
+				if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+					t.Fatalf("got %q: %v, want an error saying %q", got, err, tc.wantErr)
+				}
 			})
-			if err == nil || !strings.Contains(err.Error(), "timed out") {
-				t.Fatalf("running %q: %v", current, err)
-			}
-		}
-	})
+		})
+	}
 }

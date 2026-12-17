@@ -46,11 +46,11 @@ func TestRefusingAFloodDoesNotHoldUpThisUser(t *testing.T) {
 		}
 		defer conn.Close()
 	}
-	deadlock := time.After(30 * time.Second)
+	giveUp := time.After(30 * time.Second)
 	for range checksAtOnce {
 		select {
 		case <-started:
-		case <-deadlock:
+		case <-giveUp:
 			t.Fatal("the lookups did not run concurrently")
 		}
 	}
@@ -63,7 +63,7 @@ func TestRefusingAFloodDoesNotHoldUpThisUser(t *testing.T) {
 	var got net.Conn
 	select {
 	case got = <-accepted:
-	case <-deadlock:
+	case <-giveUp:
 		t.Fatal("the refusal did not free a slot for this user's connection")
 	}
 	if got == nil {

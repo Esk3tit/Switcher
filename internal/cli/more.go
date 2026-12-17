@@ -527,27 +527,7 @@ func runUpdate(c *ctx, args []string) error {
 		return err
 	}
 	if action == "install" {
-		if st.Current == "" || st.Latest == "" {
-			return errors.New("could not determine the running and latest Switcher versions")
-		}
-		if !st.Available {
-			c.result(st, "Switcher "+st.Current+" is the newest release.")
-			return nil
-		}
-		// A Mac install can take ten minutes. A binary restart can close the POST
-		// without an answer. Neither a disconnect nor an OK confirms the restart.
-		c.cl.http.Timeout = 11 * time.Minute
-		err := c.cl.call(http.MethodPost, "/api/update", nil, nil)
-		if err != nil && !updateDisconnected(err) {
-			return err
-		}
-		c.cl.http.Timeout = 2 * time.Second
-		version, err := waitForUpdate(st.Latest, read)
-		if err != nil {
-			return err
-		}
-		c.result(map[string]string{"from": st.Current, "current": version}, "Switcher updated to "+version+".")
-		return nil
+		return installUpdate(c, st, read)
 	}
 	human := "Switcher " + st.Current + " is the newest release."
 	switch {
@@ -562,19 +542,46 @@ func runUpdate(c *ctx, args []string) error {
 	return nil
 }
 
-func updateDisconnected(err error) bool {
+// installUpdate installs st.Latest if it is newer and waits for the
+// restarted server to report it.
+func installUpdate(c *ctx, st updateState, read func() (updateState, error)) error {
+	if st.Current == "" || st.Latest == "" {
+		return errors.New("could not determine the running and latest Switcher versions")
+	}
+	if !st.Available {
+		c.result(st, "Switcher "+st.Current+" is the newest release.")
+		return nil
+	}
+	// A Mac install can take ten minutes, and a binary restart can drop the
+	// POST unanswered: only the version read afterwards confirms the install.
+	c.cl.http.Timeout = 11 * time.Minute
+	if err := c.cl.call(http.MethodPost, "/api/update", nil, nil); err != nil && !connectionDropped(err) {
+		return err
+	}
+	c.cl.http.Timeout = 2 * time.Second
+	version, err := waitForUpdate(st.Latest, read)
+	if err != nil {
+		return err
+	}
+	c.result(map[string]string{"from": st.Current, "current": version}, "Switcher updated to "+version+".")
+	return nil
+}
+
+func connectionDropped(err error) bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
 }
 
+// waitForUpdate polls until the server runs want or newer, and returns the
+// version it runs.
 func waitForUpdate(want string, read func() (updateState, error)) (string, error) {
 	var current string
 	err := wait(30*time.Second, 250*time.Millisecond, func() (bool, error) {
 		st, err := read()
-		if err != nil {
-			if errors.Is(err, errNotRunning) || updateDisconnected(err) || errors.Is(err, context.DeadlineExceeded) {
-				return false, nil
-			}
+		switch {
+		case errors.Is(err, errNotRunning), connectionDropped(err), errors.Is(err, context.DeadlineExceeded):
+			return false, nil // still restarting
+		case err != nil:
 			return false, err
 		}
 		current = st.Current
