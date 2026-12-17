@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs or updates Switcher on this Mac or Linux computer, also over SSH:
 #
-#   curl -fsSL https://raw.githubusercontent.com/Esk3tit/Switcher/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/esk3labs/Switcher/main/install.sh | sh
 #
 # It downloads the latest release over HTTPS only and installs nothing that
 # does not match the release's checksums, signed with Switcher's release key
@@ -17,7 +17,7 @@ set -eu
 # The fork whose releases this installs: internal/fork.Repo. Its release
 # tags are fork-vX.Y.Z (internal/fork.TagPrefix): the fork numbers its
 # releases on its own, from 1.0.0.
-repo=Esk3tit/Switcher
+repo=esk3labs/Switcher
 tag_prefix=fork-v
 # Where releases come from; tests point it at a local copy.
 releases=${SWITCHER_RELEASES:-https://github.com/$repo/releases}
