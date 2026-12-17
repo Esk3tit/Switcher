@@ -302,8 +302,13 @@ on`), `menu_usage_bars`,
   the caller profile could not be checked. Other profiles may still
   select Switcher. Only Codex removal works offline. If `damaged` is
   true, accounts stay stopped until explicit off, which clears the record
-  without reconnecting Codex. Report the login warning. A different
-  recorded profile blocks reversal. If reconnection alone fails, hand-back
+  without reconnecting Codex. `switcher status --json` also reports
+  `handback_damaged`. Report the login risk before clearing, and any
+  `notice` even on success. A refused reversal with `handback.handed_back`
+  true leaves accounts stopped. Report both paths on a mismatch, including
+  a redirected symlink. Keep the original profile in place. If the
+  recorded directory is missing and the server manages a different
+  profile, Codex is skipped. If reconnection alone fails, hand-back
   is off. Read the failed step's `offers` and reconnect only on request.
   In `pending`, `pending_operation` says what was interrupted. Never infer
   an action from it. Follow only the matching offer. If a command says

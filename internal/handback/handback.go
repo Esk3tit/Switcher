@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"switcher/internal/codexcfg"
-	"switcher/internal/config"
 	"switcher/internal/desktoprelay"
 	"switcher/internal/store"
 )
@@ -101,7 +100,7 @@ type Deps struct {
 // Step is the outcome for one tool, for the UI.
 type Step struct {
 	Tool    string           `json:"tool"`
-	Outcome string           `json:"outcome"` // done, unchanged, skipped, failed
+	Outcome string           `json:"outcome"` // done, unchanged, skipped, failed, warning
 	Message string           `json:"message"`
 	Offers  []codexcfg.Offer `json:"offers,omitempty"`
 }
@@ -160,16 +159,7 @@ func New(dir string, deps Deps) *Manager {
 		deps.Now = time.Now
 	}
 	m := &Manager{path: filepath.Join(dir, "handback.json"), deps: deps}
-	var rec record
-	raw, err := os.ReadFile(m.path)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil || json.Unmarshal(raw, &rec) != nil || (rec.Phase != "handing_back" && rec.Phase != "handed_back"):
-		// Never act on partially decoded fields.
-		m.rec = &record{Phase: "damaged"}
-	default:
-		m.rec = &rec
-	}
+	m.rec = loadRecord(m.path)
 	m.apply(m.rec != nil)
 	return m
 }
@@ -350,40 +340,54 @@ func (m *Manager) save(rec *record) error {
 
 const loginWarning = "Codex may still hold a Switcher account's login."
 
-// checkProfile runs before changing anything on recovery or reversal. Older
-// records lack a path and refer to the profile of this running Switcher.
-func (m *Manager) checkProfile(rec *record) (skip string, err error) {
-	current, resolveErr := "", codexcfg.ErrNoProfile
-	if m.deps.Codex != nil {
-		current, resolveErr = m.deps.Codex.Profile()
+// The server keeps its resolved path until it restarts. Check ancestors
+// too, since Lstat of just the leaf would follow a replaced parent.
+func physicalDirectory(dir string) bool {
+	for {
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() {
+			return false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return true
+		}
+		dir = parent
 	}
-	bound := rec.CodexConfig != "" || rec.CodexLogin != ""
+}
+
+// A checkpoint records the physical path used at hand-back. Resolving it
+// again could follow a replacement symlink into someone else's profile.
+func (m *Manager) checkProfile(rec *record) (string, error) {
+	current, err := "", codexcfg.ErrNoProfile
+	if m.deps.Codex != nil {
+		current, err = m.deps.Codex.Profile()
+	}
 	if rec.CodexPath != "" {
+		if err != nil {
+			return "", fmt.Errorf("Switcher stays handed back. The record names %q. Codex was not checked: %w", rec.CodexPath, err)
+		}
 		dir := filepath.Dir(rec.CodexPath)
-		if _, e := os.Lstat(dir); errors.Is(e, os.ErrNotExist) {
+		if current == rec.CodexPath && physicalDirectory(dir) {
+			return "", nil
+		}
+		if _, statErr := os.Lstat(dir); current != rec.CodexPath && errors.Is(statErr, os.ErrNotExist) {
 			msg := "The recorded Codex directory is gone. Codex was skipped."
 			if rec.CodexLogin != "" {
 				msg += " " + loginWarning
 			}
 			return msg, nil
 		}
-		recorded, e := config.CodexConfigIn(dir)
-		if e != nil {
-			return "", fmt.Errorf("could not check recorded Codex profile %q: %w", rec.CodexPath, e)
-		}
-		if bound && resolveErr == nil && current != recorded {
-			return "", fmt.Errorf("Switcher stays handed back. The record names %q and this Switcher manages %q", rec.CodexPath, current)
-		}
+		return "", fmt.Errorf("Switcher stays handed back. The record names %q and this Switcher manages %q. The recorded profile must match and be a directory without symlinks.", rec.CodexPath, current)
 	}
-	if resolveErr != nil {
-		if bound {
-			return "", fmt.Errorf("Switcher stays handed back. Codex was not checked: %w", resolveErr)
+	// A new hand-back, or a 1.1.0 record without a profile.
+	if err != nil {
+		if rec.CodexConfig != "" || rec.CodexLogin != "" {
+			return "", fmt.Errorf("Switcher stays handed back. Codex was not checked: %w", err)
 		}
-		return "Codex was not checked: " + resolveErr.Error(), nil
+		return "Codex was not checked: " + err.Error(), nil
 	}
-	if rec.CodexPath == "" || (!bound && rec.Phase == "handing_back") {
-		rec.CodexPath = current
-	}
+	rec.CodexPath = current
 	return "", nil
 }
 
@@ -767,7 +771,7 @@ func (m *Manager) SetUp(ctx context.Context) (Status, error) {
 		if err := m.resume(); err != nil {
 			return m.Status(), err
 		}
-		t.note("switcher", "done", "The hand-back record could not be read and was cleared. Codex was not reconnected. "+loginWarning)
+		t.note("switcher", "warning", "The hand-back record could not be read and was cleared. Codex was not reconnected. "+loginWarning)
 		return t.finish(), nil
 	}
 	var err error

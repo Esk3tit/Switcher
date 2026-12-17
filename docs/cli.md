@@ -136,7 +136,15 @@ It does not edit the file or test the native CLI.
   The status command returns hand-back fields directly. A `damaged` record
   keeps accounts stopped. Only explicit `hand-back off` clears it, without
   reconnecting Codex. Read the login warning and any failed step's `offers`.
-  A profile mismatch on reversal leaves hand-back on.
+  `switcher status --json` also reports `handback_damaged`. A recovery
+  `notice` can accompany success. A `warning` means a step failed after
+  hand-back turned off. An error with `handback.handed_back` true means
+  accounts remain stopped.
+- Reversal and retry compare the exact saved path, even if a symlink now
+  redirects it. A mismatch blocks the operation and names both paths.
+  Move the folder back before retrying. If the old directory is missing
+  and the server manages a different resolved profile, Switcher skips
+  Codex. See [recovery and login removal](details.md#codex-setup).
 
 See [how Switcher edits config.toml](details.md#how-switcher-edits-configtoml).
 

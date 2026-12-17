@@ -344,7 +344,23 @@ func (c *Controller) Click(ctx context.Context, action string) {
 		if !on {
 			what, done = "Setting Switcher up again", "Hand-back is off"
 		}
-		run(what, done, func() error { return api.Post(ctx, "/api/handback", map[string]bool{"enabled": on}) })
+		var result struct {
+			Warning, Notice string
+			Handback        struct {
+				AlreadyOff bool `json:"already_off"`
+			}
+		}
+		c.setBusy(what)
+		err := api.do(ctx, "POST", "/api/handback", map[string]bool{"enabled": on}, &result)
+		if result.Handback.AlreadyOff {
+			done = "Hand-back was already off"
+		}
+		if message := strings.TrimSpace(result.Warning + " " + result.Notice); message != "" {
+			done = message
+			c.ui.Notify("Hand-back is off", message)
+		}
+		c.finish(err, done)
+		c.Refresh(ctx)
 	case action == "host-update":
 		if st.Remote == nil {
 			return

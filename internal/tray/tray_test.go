@@ -89,6 +89,10 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	body, _ := io.ReadAll(r.Body)
 	f.calls = append(f.calls, strings.TrimSpace(r.Method+" "+r.URL.Path+" "+string(body)))
+	if reply := f.state["handbackReply"]; r.URL.Path == "/api/handback" && reply != nil {
+		json.NewEncoder(w).Encode(reply)
+		return
+	}
 	io.WriteString(w, `{}`)
 }
 
@@ -709,5 +713,21 @@ func TestMoneyWindowsShowTheSpend(t *testing.T) {
 		if got := usageLine(tc.w, true, 0); got != tc.want {
 			t.Errorf("got %q, want %q", got, tc.want)
 		}
+	}
+}
+
+func TestTrayWarnsBeforeClearingDamagedHandBack(t *testing.T) {
+	f, ui, c, _ := newFixture(t)
+	f.set("handed_back", true)
+	f.set("handback_damaged", true)
+	c.Refresh(t.Context())
+	text := titles(find(ui.last(), "✓ Hand back").Children)
+	if !strings.Contains(text, "may still hold") || !strings.Contains(text, "Clear record") {
+		t.Fatalf("missing damaged confirmation: %s", text)
+	}
+	f.set("handbackReply", map[string]string{"notice": "Codex was not reconnected."})
+	c.Click(t.Context(), "hand-back:off")
+	if !strings.Contains(titles(ui.last()), "Codex was not reconnected.") {
+		t.Error("lost recovery warning")
 	}
 }

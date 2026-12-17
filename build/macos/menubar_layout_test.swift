@@ -512,7 +512,15 @@ func runHostAndHandBackFixtures() {
     runtime.request = { request, completion in requests.append(request); completions.append(completion) }
     runtime.deviceToken = { "fixture-device-token" }
     var askedHosts: [String?] = []
-    runtime.confirmHandBack = { _, host in confirmations += 1; askedHosts.append(host); return confirmations > 1 }
+    var askedDamaged = false
+    var alerts: [(String, String)] = []
+    runtime.showError = { alerts.append(($0, $1)) }
+    runtime.confirmHandBack = { _, host, damaged in
+        confirmations += 1
+        askedHosts.append(host)
+        askedDamaged = damaged
+        return confirmations > 1
+    }
     var hostAsks = 0
     runtime.confirmHostUpdate = { host, release in hostAsks += 1; return host == "Studio" && release == "1.22.0" }
     let delegate = AppDelegate(runtime: runtime)
@@ -580,6 +588,29 @@ func runHostAndHandBackFixtures() {
           reversal.informativeText.contains("puts its entry back in Codex's config.toml if"),
           reversal.messageText == "Set Switcher up again on this Mac?" else {
         fail("Both questions must say only this Mac changes: \(question.informativeText)")
+    }
+    let clear = handBackConfirmation(on: false, host: nil, damaged: true)
+    guard clear.informativeText.contains("may still hold"), clear.informativeText.contains("without reconnecting"),
+          clear.buttons.last?.title == "Clear record" else { fail("Damaged record confirmation omitted the login warning") }
+    for (code, damaged, body, title, detail) in [
+        (409, false, #"{"error":"Different profile","handback":{"handed_back":true}}"#, "Switcher stays handed back", "Different profile"),
+        (200, true, #"{"notice":"Codex may still hold a Switcher account's login.","handback":{"handed_back":false}}"#, "Hand-back is off", "may still hold"),
+        (200, false, #"{"warning":"Codex was not reconnected.","handback":{"handed_back":false}}"#, "Hand-back is off", "not reconnected")
+    ] {
+        var stopped = state(nil, handedBack: true)
+        stopped.handback_damaged = damaged
+        delegate.applyMenuState(stopped)
+        requests.removeAll()
+        completions.removeAll()
+        alerts.removeAll()
+        choose(item("Set Switcher Up Again…", in: delegate.menu))
+        guard askedDamaged == damaged, let complete = completions.first, let url = requests.first?.url else {
+            fail("Menu did not confirm the recorded hand-back state")
+        }
+        complete(Data(body.utf8), HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil), nil)
+        guard alerts.count == 1, alerts[0].0 == title, alerts[0].1.contains(detail) else {
+            fail("Menu lost the server's hand-back result for HTTP \(code)")
+        }
     }
     // A Mac using its host offers to update the host's Switcher, after asking.
     delegate.applyMenuState(state(RemoteInfo(role: "client", host: "Studio", connected: true,

@@ -130,3 +130,35 @@ test('hand-back shows the checked file and the limits of a damaged record', asyn
   assert.match(card.html(), /record could not be read/);
   assert.match(handbackQuestion(false, { damaged: true }).message, /may still hold/);
 });
+
+test('Accounts and Settings both confirm current damage and present the recovery result', async () => {
+  for (const mounted of [false, true]) {
+    for (const outcome of ['damaged', 'mismatch', 'reconnect', 'missing']) {
+      let status = { handed_back: true }, question;
+      const notes = [];
+      const message = { damaged: "Codex may still hold a Switcher account's login.", mismatch: 'Switcher stays handed back. The record names A and this Switcher manages B.', reconnect: 'Hand-back is off. Codex was not reconnected.', missing: 'The recorded Codex directory is gone.' }[outcome];
+      const api = async (_, options = {}) => {
+        if (!options.method) return status;
+        if (outcome === 'mismatch') throw Object.assign(new Error(message), { body: { handback: status } });
+        status = { handed_back: false, steps: [{ tool: outcome === 'damaged' ? 'switcher' : 'codex',
+          outcome: outcome === 'missing' ? 'skipped' : outcome === 'reconnect' ? 'failed' : 'done', message }] };
+        return { handback: status, warning: outcome === 'reconnect' ? message : '', notice: outcome !== 'reconnect' ? message : '' };
+      };
+      const card = createHandback({ api, confirm: async q => { question = q; return true; }, toast: text => notes.push(text) });
+      if (mounted) await card.load();
+      status = { handed_back: true, damaged: outcome === 'damaged' };
+      assert.equal(await card.set(false), outcome !== 'mismatch');
+      if (outcome === 'damaged') assert.match(question.message, /may still hold/);
+      assert.ok(notes.some(note => note.includes(message)), outcome);
+    }
+  }
+});
+
+test('a failed status check cannot authorize clearing an unknown record', async () => {
+  let posts = 0;
+  const notes = [];
+  const card = createHandback({ api: async (_, options) => { if (options) posts++; throw new Error('Offline'); }, toast: note => notes.push(note) });
+  assert.equal(await card.set(false), false);
+  assert.equal(posts, 0);
+  assert.deepEqual(notes, ['Offline']);
+});

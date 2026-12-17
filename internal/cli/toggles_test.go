@@ -187,3 +187,20 @@ func TestUpdateHostAsksForYesBeforeInstalling(t *testing.T) {
 		t.Fatalf("older host: %d %q %v", code, out, f.actions)
 	}
 }
+
+func TestStatusDistinguishesDamagedHandback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/state" {
+			w.Write([]byte(`{"handed_back":true,"handback_damaged":true}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	if code, out, _ := run(t, srv.URL, "", "status", "--json"); code != 0 || !strings.Contains(out, `"handback_damaged":true`) {
+		t.Error("missing damage flag")
+	}
+	if code, out, _ := run(t, srv.URL, "", "status"); code != 0 || !strings.Contains(out, "could not be read") {
+		t.Error("missing damage warning")
+	}
+}

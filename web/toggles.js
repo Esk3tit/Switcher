@@ -47,17 +47,17 @@ export function remoteBannerHTML(remote, platform, ownAccounts = 0) {
 }
 
 // handbackBannerHTML stays on the Accounts tab while the tools are handed back.
-export function handbackBannerHTML(handedBack) {
+export function handbackBannerHTML(handedBack, damaged = false) {
   if (!handedBack) return '';
   return `
     <div class="remote-banner handback">
       <span class="remote-banner-dot" aria-hidden="true"></span>
-      <span>Your tools are handed back to their providers. Switcher uses none of its accounts until you set it up again.</span>
+      <span>${damaged ? 'The hand-back record could not be read. Switcher uses none of its accounts.' : 'Your tools are handed back to their providers. Switcher uses none of its accounts until you set it up again.'}</span>
       <button type="button" data-handback="off">Set up again</button>
     </div>`;
 }
 
-const STEP_MARKS = { done: '✓', unchanged: '·', skipped: '–', failed: '✗' };
+const STEP_MARKS = { warning: '!', done: '✓', unchanged: '·', skipped: '–', failed: '✗' };
 const TOOL_NAMES = { 'claude-code': 'Claude Code', codex: 'Codex', 'codex-login': 'Codex login', 'claude-desktop': 'Claude Desktop',
   sharing: 'Sharing', host: 'Paired host', switcher: 'Switcher' };
 
@@ -87,7 +87,7 @@ export function handbackQuestion(on, { machine = 'Mac', host = '', damaged = fal
 
 // createHandback is the Settings card for handing the tools back. scope
 // names this computer and its paired host, if any.
-export function createHandback({ api, confirm = async () => true, toast = () => {}, onChange = () => {}, scope = () => ({ machine: 'Mac', host: '' }) }) {
+export function createHandback({ api, confirm = async () => true, toast = () => {}, report = (_, message) => toast(message), onChange = () => {}, scope = () => ({ machine: 'Mac', host: '' }) }) {
   let view = null, status = null, busy = false, error = '';
   const post = body => api('/api/handback', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
@@ -127,30 +127,39 @@ export function createHandback({ api, confirm = async () => true, toast = () => 
     if (view) view.innerHTML = html();
   }
 
-  // set hands back (true) or sets Switcher up again (false).
+  // Settings and Accounts share the confirmation and result. Accounts can
+  // be opened directly, before the Settings card ever loads its status.
   async function set(on) {
     if (busy) return false;
-    if (!await confirm(handbackQuestion(on, { ...scope(), damaged: status?.damaged }))) {
-      render();
-      return false;
-    }
     busy = true;
     error = '';
-    render();
+    let submitted = false;
     try {
+      if (!on) status = await api('/api/handback');
+      if (!await confirm(handbackQuestion(on, { ...scope(), damaged: status?.damaged }))) return false;
+      submitted = true;
+      render();
       const answer = await post({ enabled: on });
-      status = answer.handback || status;
-      if (answer.warning) error = answer.warning;
-      toast(status?.already_off ? 'Hand-back was already off' : on ? 'Your tools are handed back' : 'Hand-back is off');
+      status = answer.handback;
+      const message = [answer.warning, answer.notice].filter(Boolean).join(' ');
+      if (status?.already_off) toast('Hand-back was already off');
+      else if (message) report(status?.handed_back ? 'Switcher stays handed back' : 'Hand-back is off', message);
+      else toast(status?.handed_back ? 'Your tools are handed back' : 'Hand-back is off');
+      error = answer.warning || '';
       return true;
     } catch (e) {
       error = e.message || 'That did not work.';
+      const stillOn = e.body?.handback?.handed_back;
+      report(stillOn ? 'Switcher stays handed back' : !submitted ? 'Could not check hand-back' :
+        on ? 'Could not hand the tools back' : 'Could not turn hand-back off', error);
       return false;
     } finally {
       busy = false;
-      await load();
-      // A failed transition can also change the file or leave a partial hand-back.
-      await onChange(!!status?.handed_back);
+      if (submitted) {
+        await load();
+        // Even a refusal can leave a partial hand-back or a changed file.
+        await onChange(!!status?.handed_back);
+      } else render();
     }
   }
 

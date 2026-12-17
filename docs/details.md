@@ -673,15 +673,24 @@ still reconnect Codex during hand-back.
 
 Hand-back records the resolved `codex_path`. The CLI also checks its own
 profile after hand-back on. Other profiles can still select Switcher.
-On reversal or retry, a recorded entry or login binds the operation to
-that profile. A different profile blocks it. A missing recorded directory
-skips Codex with a warning if a login was given. A 1.1.0 record has no
-path, so reversal uses the current server profile.
+Reversal and retry compare the recorded path exactly with the server's
+resolved profile. Switcher never follows a replacement link from the
+record to a new profile. A mismatch refuses the entire operation and
+names both paths. Only a missing recorded directory with a different
+resolved server profile skips Codex, with a warning if a login was given.
+A missing directory at the same path blocks reversal. If Codex has never
+run and its default directory never existed, create the empty directory
+with `mkdir -m 700 "$HOME/.codex"` and retry `switcher hand-back off`.
+For a moved profile, restore the original directory instead. A 1.1.0
+record has no path, so reversal uses the current server profile.
 
-If you rename the folder or change login storage to `auto` while handed
-back, run `codex logout` in that profile before `switcher hand-back off`.
-Set `CODEX_HOME` to the new location after a rename. [Codex 0.178 attempts
-to revoke the token](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/login/src/auth/revoke.rs).
+If you moved the folder or put it behind a symlink, restore the original
+directory at its recorded path before reversing hand-back. To disconnect
+the old profile separately, run `codex logout` in that profile and
+`CODEX_HOME=/path/to/old-profile switcher uninstall`. These commands do
+not clear the hand-back record or override ownership checks. If you
+changed login storage to `auto`, log out in that profile before reversal.
+[Codex 0.178 attempts to revoke the token](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/login/src/auth/revoke.rs).
 If revocation succeeds, sign that Switcher account in again. Moving an
 installed profile behind a symlink changes the ownership path. Move it
 back before removing. A local removal racing hand-back can be reversed

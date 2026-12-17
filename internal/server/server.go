@@ -884,6 +884,11 @@ func (a *API) stateView(r *http.Request) (int, any) {
 // while it uses another Switcher's accounts.
 func (a *API) LocalStateFields(r *http.Request) map[string]any {
 	preferences := a.preferenceSnapshot()
+	var handedBack, damaged bool
+	if a.Handback != nil {
+		st := a.Handback.Status()
+		handedBack, damaged = st.HandedBack, st.Damaged
+	}
 	fields := map[string]any{
 		"hub_url":                  "http://127.0.0.1:8787",
 		"version":                  a.Version,
@@ -895,7 +900,8 @@ func (a *API) LocalStateFields(r *http.Request) map[string]any {
 		"merge_accounts":           preferences.MergeAccounts,
 		"desktop_relay":            a.desktopRelayStatus(),
 		"platform":                 runtime.GOOS,
-		"handed_back":              a.handedBack(),
+		"handed_back":              handedBack,
+		"handback_damaged":         damaged,
 	}
 	if fork.UpstreamVersion != "" {
 		fields["upstream_version"] = fork.UpstreamVersion

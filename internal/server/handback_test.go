@@ -132,3 +132,26 @@ func TestHandedBackRefusesSharingAndAHost(t *testing.T) {
 		t.Fatal("sharing turned on while handed back")
 	}
 }
+
+func TestHandbackDamagedMenuAndResult(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink("missing", filepath.Join(dir, "handback.json")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(codexTempDir(t), "config.toml")
+	api := &API{CodexConfigPath: path, Handback: handback.New(dir, handback.Deps{Codex: handback.CodexFiles(path, 8787, nil)})}
+	fields := api.LocalStateFields(httptest.NewRequest("GET", "/api/state", nil))
+	if fields["handed_back"] != true || fields["handback_damaged"] != true {
+		t.Error("menus cannot distinguish damaged state")
+	}
+	mux := http.NewServeMux()
+	api.Register(mux)
+	if w := phoneRequest(mux, http.MethodPost, "/api/cli-setup/codex/install", "127.0.0.1:5000", nil); w.Code != 409 {
+		t.Errorf("install returned %d", w.Code)
+	}
+	w := phoneRequest(mux, http.MethodPost, "/api/handback", "127.0.0.1:5000", map[string]bool{"enabled": false})
+	var reply struct{ Notice string }
+	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || w.Code != 200 || !strings.Contains(reply.Notice, "may still hold") {
+		t.Errorf("missing result warning: %d %v", w.Code, err)
+	}
+}

@@ -265,3 +265,181 @@ func TestHandBackReportsBareSwitcherSelection(t *testing.T) {
 		t.Fatalf("%+v %v", st, err)
 	}
 }
+
+func TestSwappedProfileNeverReclaimsOrWritesLogin(t *testing.T) {
+	for _, retry := range []bool{false, true} {
+		f, _, acct := handedBackWithCodexLogin(t)
+		if retry {
+			markIncomplete(t, f)
+		}
+		file := filepath.Join(f.dir, "handback.json")
+		before := readText(t, file)
+		old := filepath.Dir(f.codexPath)
+		original := filepath.Join(codexTempDir(t), "original")
+		if err := os.Rename(old, original); err != nil {
+			t.Fatal(err)
+		}
+		b := codexTempDir(t)
+		if err := os.Symlink(b, old); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(b, "config.toml")
+		cfg := []byte("model_provider = 'other'\n")
+		if err := os.WriteFile(path, cfg, 0600); err != nil {
+			t.Fatal(err)
+		}
+		auth := codexcfg.AuthPath(path)
+		login := []byte(`{"tokens":{"id_token":"` + idToken(acct.Email) + `","access_token":"different","refresh_token":"changed","account_id":"acct"}}`)
+		if !retry {
+			if err := os.WriteFile(auth, login, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.codex = CodexFiles(path, 8787, nil)
+		m := New(f.dir, f.deps())
+		action := m.SetUp
+		if retry {
+			action = m.HandBack
+		}
+		st, err := action(t.Context())
+		if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), f.codexPath) || !st.HandedBack || !f.accounts.handedBack {
+			t.Errorf("retry=%t did not refuse before changing profile: %v", retry, err)
+		}
+		if readText(t, path) != string(cfg) || len(f.accounts.adopted) > 0 {
+			t.Error("changed B or adopted its login")
+		}
+		got, err := os.ReadFile(auth)
+		if retry && !os.IsNotExist(err) || !retry && (err != nil || string(got) != string(login)) {
+			t.Error("changed login in B")
+		}
+		if _, err := os.Stat(filepath.Join(original, "auth.json")); err != nil {
+			t.Error("original login lost")
+		}
+		if raw, err := os.ReadFile(file); err != nil || string(raw) != before {
+			t.Error("checkpoint changed")
+		}
+	}
+}
+
+func TestProfileMustStillBeADirectory(t *testing.T) {
+	for _, kind := range []string{"gone same path", "gone unresolved", "symlink", "file", "different without entry"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newFixture(t)
+			if _, err := New(f.dir, f.deps()).HandBack(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Dir(f.codexPath)
+			if kind == "different without entry" {
+				f.leaveRecord(t, `{"phase":"handed_back","codex_path":"`+f.codexPath+`"}`)
+				f.codex = CodexFiles(filepath.Join(codexTempDir(t), "config.toml"), 8787, nil)
+			} else {
+				if err := os.RemoveAll(dir); err != nil {
+					t.Fatal(err)
+				}
+				switch kind {
+				case "file":
+					if err := os.WriteFile(dir, nil, 0600); err != nil {
+						t.Fatal(err)
+					}
+				case "symlink":
+					if err := os.Symlink(codexTempDir(t), dir); err != nil {
+						t.Fatal(err)
+					}
+				case "gone unresolved":
+					f.codex = CodexFiles("", 8787, os.ErrNotExist)
+				}
+			}
+			st, err := New(f.dir, f.deps()).SetUp(t.Context())
+			if err == nil || !st.HandedBack || !f.accounts.handedBack || f.sharing.on {
+				t.Fatalf("unsafe reversal: %v", err)
+			}
+		})
+	}
+}
+
+func TestRecordMustBeRegular(t *testing.T) {
+	for _, kind := range []string{"dangling", "symlink", "directory"} {
+		t.Run(kind, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, "handback.json")
+			target := filepath.Join(dir, "target")
+			if kind == "symlink" {
+				if err := os.WriteFile(target, []byte(`{"phase":"handed_back","codex_config":"tracked"}`), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if kind == "directory" {
+				if err := os.Mkdir(file, 0700); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Symlink(target, file); err != nil {
+				t.Fatal(err)
+			}
+			m := New(dir, Deps{})
+			if !m.Status().Damaged || !m.HandedBack() {
+				t.Error("record did not stop accounts as damaged")
+			}
+		})
+	}
+}
+
+func TestRecordFieldValidation(t *testing.T) {
+	for _, field := range []string{
+		`"codex_config":"brok3n"`, `"codex_config":null`, `"codex_path":"relative/config.toml"`, `"codex_path":"/tmp/../config.toml"`, `"codex_path":"/tmp/other"`,
+		`"codex_login":"../other"`, `"codex_login":null`, `"codex_login":""`, `"codex_login_digest":"bad"`, `"codex_login_digest":"` + strings.Repeat("0", 64) + `"`,
+		`"codex_login":"codex-1","codex_login_digest":"` + strings.Repeat("x", 64) + `"`, `"desktop":null`, `"sharing":null`, `"use_host":"false"`, `"since":null`, `"since":"yesterday"`, `"phase":"handing_back"`,
+	} {
+		t.Run(field, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(codexTempDir(t), "config.toml")
+			if err := os.WriteFile(filepath.Join(dir, "handback.json"), []byte(`{"phase":"handed_back",`+field+`}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			m := New(dir, Deps{Codex: CodexFiles(path, 8787, nil)})
+			if st := m.Status(); !st.Damaged || !st.HandedBack || st.CodexPath != "" {
+				t.Error("accepted invalid field")
+			}
+			st, err := m.SetUp(t.Context())
+			if err != nil || st.HandedBack || !strings.Contains(stepText(st), loginWarning) {
+				t.Error("did not clear with warning")
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Error("off installed into untouched profile")
+			}
+		})
+	}
+	f := newFixture(t)
+	f.leaveRecord(t, `{"phase":"handed_back","future":{"v":true},"codex_config":"legacy","codex_login":"codex-1","codex_login_digest":"`+strings.Repeat("a", 64)+`"}`)
+	if st := New(f.dir, f.deps()).Status(); st.Damaged || !st.HandedBack {
+		t.Fatal("rejected older record with unknown field")
+	}
+}
+
+// A running server retains its resolved path. A replacement parent must
+// not redirect login recovery even if the last component is a directory.
+func TestParentLinkAfterHandBack(t *testing.T) {
+	f := newFixture(t)
+	parent := filepath.Join(codexTempDir(t), "profiles")
+	dir := filepath.Join(parent, "work")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f.codex = CodexFiles(filepath.Join(dir, "config.toml"), 8787, nil)
+	m := New(f.dir, f.deps())
+	if _, err := m.HandBack(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(parent, parent+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	b := codexTempDir(t)
+	if err := os.Mkdir(filepath.Join(b, "work"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(b, parent); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := m.SetUp(t.Context()); err == nil || !st.HandedBack || !f.accounts.handedBack {
+		t.Fatal("reversal followed a replacement parent")
+	}
+}

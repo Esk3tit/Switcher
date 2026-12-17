@@ -91,6 +91,7 @@ func runHandBack(c *ctx, args []string) error {
 		Caller   *callerCodex    `json:"caller_codex,omitempty"`
 		Handback handback.Status `json:"handback"`
 		Warning  string          `json:"warning,omitempty"`
+		Notice   string          `json:"notice,omitempty"`
 	}
 	err = c.cl.call(http.MethodPost, "/api/handback/guarded", map[string]bool{"enabled": on}, &answer)
 	if err != nil {
@@ -110,6 +111,9 @@ func runHandBack(c *ctx, args []string) error {
 			if answer.Warning != "" {
 				c.errorData["warning"] = answer.Warning
 			}
+			if answer.Notice != "" {
+				c.errorData["notice"] = answer.Notice
+			}
 			return err
 		}
 		c.emit(answer)
@@ -120,7 +124,7 @@ func runHandBack(c *ctx, args []string) error {
 		fmt.Fprintln(&b, "config.toml:", file)
 	}
 	for _, step := range answer.Handback.Steps {
-		mark := map[string]string{"done": "✓", "unchanged": "·", "skipped": "–", "failed": "✗"}[step.Outcome]
+		mark := map[string]string{"done": "✓", "unchanged": "·", "skipped": "–", "failed": "✗", "warning": "!"}[step.Outcome]
 		fmt.Fprintf(&b, "%s %s: %s\n", orDefault(mark, "·"), step.Tool, step.Message)
 		if offers := offerText(step.Offers); offers != "" {
 			fmt.Fprintln(&b, offers)

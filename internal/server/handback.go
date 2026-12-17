@@ -74,6 +74,16 @@ func (a *API) handleHandback(w http.ResponseWriter, r *http.Request) {
 		// Switcher uses its accounts again; a tool that could not be set up
 		// is named in the steps.
 		answer := map[string]any{"handback": status}
+		// Recovery can succeed with a warning. Menus and the Accounts banner
+		// do not display the step list, and a notice is not a failed command.
+		if !*body.Enabled {
+			for _, step := range status.Steps {
+				if step.Outcome == "warning" || step.Tool == "codex" && step.Outcome == "skipped" {
+					answer["notice"] = step.Message
+					break
+				}
+			}
+		}
 		if err != nil {
 			answer["warning"] = err.Error()
 		}

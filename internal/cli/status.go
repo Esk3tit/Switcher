@@ -125,7 +125,7 @@ func runStatus(c *ctx, args []string) error {
 	}
 	remote, remoteErr := c.remote()
 	desktop, desktopErr := c.desktopStatus()
-	out := map[string]any{"version": st.Version, "url": c.url, "accounts": accounts, "handed_back": st.HandedBack}
+	out := map[string]any{"version": st.Version, "url": c.url, "accounts": accounts, "handed_back": st.HandedBack, "handback_damaged": st.HandbackDamaged}
 	if st.Update != nil && st.Update.Available {
 		out["update"] = st.Update.Latest
 	}
@@ -144,7 +144,9 @@ func runStatus(c *ctx, args []string) error {
 		head += fmt.Sprintf(" · update %s available", st.Update.Latest)
 	}
 	lines := []string{head, "", accountTable(accounts), ""}
-	if st.HandedBack {
+	if st.HandbackDamaged {
+		lines = append(lines, "Handed back     the hand-back record could not be read. Switcher uses no account. Codex may still hold a Switcher account's login.")
+	} else if st.HandedBack {
 		lines = append(lines, "Handed back     your tools use their providers directly; Switcher uses no account (switcher hand-back off)")
 	}
 	if remoteErr == nil {

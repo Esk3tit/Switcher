@@ -83,7 +83,9 @@ func Build(st State, status Status, now time.Time) []Item {
 			items = append(items, label("Paired with "+r.Host+", using this computer's accounts"))
 		}
 	}
-	if st.HandedBack {
+	if st.HandbackDamaged {
+		items = append(items, label("The hand-back record could not be read. Switcher uses no accounts."))
+	} else if st.HandedBack {
 		items = append(items, label("Handed back: your tools use their providers directly"))
 	}
 	if status.Busy != "" {
@@ -148,7 +150,12 @@ func Build(st State, status Status, now time.Time) []Item {
 		only += "; " + r.Host + "'s stays as it is"
 	}
 	title := "Hand back to the providers on this computer"
-	if st.HandedBack {
+	if st.HandbackDamaged {
+		items = append(items, Item{Title: "✓ " + title, Children: []Item{
+			label(only), label("Clearing the unreadable record resumes accounts without reconnecting Codex"),
+			label("Codex may still hold a Switcher account's login."), {Action: "hand-back:off", Title: "Clear record"},
+		}})
+	} else if st.HandedBack {
 		items = append(items, Item{Title: "✓ " + title, Tooltip: "Set Switcher up again on this computer",
 			Children: []Item{label(only), label("Reverses the changes recorded during hand-back"), {Action: "hand-back:off", Title: "Set up again now"}}})
 	} else {

@@ -1372,7 +1372,7 @@ function agentSkillHTML(skill) {
 // are handed back to their providers.
 function remoteBannerHTML() {
   // Handed back, this computer uses no host: the hand-back banner says so.
-  return handbackBannerHTML(data.handed_back) + (data.handed_back ? '' : hostBannerHTML(data.remote, data.platform, (data.accounts || []).length));
+  return handbackBannerHTML(data.handed_back, data.handback_damaged) + (data.handed_back ? '' : hostBannerHTML(data.remote, data.platform, (data.accounts || []).length));
 }
 
 function antigravityLocalEmptyHTML(agLocal, oauthCount = 0) {
@@ -1726,8 +1726,7 @@ document.getElementById('update-slot').addEventListener('click', async (event) =
   const setUp = event.target.closest('button[data-handback="off"]');
   if (setUp && !setUp.disabled) {
     setUp.disabled = true;
-    await handback.set(false);
-    setUp.disabled = false;
+    try { await handback.set(false); } finally { setUp.disabled = false; }
   }
 });
 
@@ -2257,6 +2256,7 @@ function confirmDialog({ title, message, confirmLabel = 'Confirm', cancelLabel =
     document.body.appendChild(overlay);
     const ok = overlay.querySelector('[data-ok]');
     const cancel = overlay.querySelector('[data-cancel]');
+    cancel.hidden = !cancelLabel;
     (initialFocus === 'cancel' ? cancel : ok).focus();
     const close = (value) => {
       overlay.remove();
@@ -2270,7 +2270,7 @@ function confirmDialog({ title, message, confirmLabel = 'Confirm', cancelLabel =
       // while Cancel is focused.
       if (e.key === 'Tab') {
         e.preventDefault();
-        (document.activeElement === ok ? cancel : ok).focus();
+        (document.activeElement === ok && !cancel.hidden ? cancel : ok).focus();
       }
     };
     ok.addEventListener('click', () => close(true));
@@ -3080,6 +3080,7 @@ const remoteSettings = createRemote({
 const handback = createHandback({
   api,
   toast,
+  report: (title, message) => confirmDialog({ title, message, confirmLabel: 'OK', cancelLabel: '' }),
   confirm: options => confirmDialog({ initialFocus: 'cancel', ...options }),
   scope: () => ({ machine: machineWord(data.platform), host: data.remote?.host || '' }),
   onChange: () => Promise.all([refreshState(), settingsPage.checkCLISetup?.()]),
