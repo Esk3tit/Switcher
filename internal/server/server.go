@@ -365,12 +365,18 @@ func (a *API) composeCodexStatus() cliSetupConfig {
 
 const setupBusy = "Switcher is changing the setup on this computer."
 
-func (a *API) codexStatus() cliSetupConfig {
+// withStableSetup runs fn unless a hand-back transition is under way.
+func (a *API) withStableSetup(fn func()) bool {
 	if a.Handback == nil {
-		return a.composeCodexStatus()
+		fn()
+		return true
 	}
+	return a.Handback.WithStableSetup(fn)
+}
+
+func (a *API) codexStatus() cliSetupConfig {
 	var status cliSetupConfig
-	if !a.Handback.WithStableSetup(func() { status = a.composeCodexStatus() }) {
+	if !a.withStableSetup(func() { status = a.composeCodexStatus() }) {
 		status = otherCLIConfig("busy", "inspected_user_file")
 		status.Offers = []codexcfg.Offer{}
 		status.Refusal = setupBusy
@@ -416,9 +422,7 @@ func (a *API) changeCodex(w http.ResponseWriter, r *http.Request, connect bool, 
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"codex": status})
 	}
-	if a.Handback == nil {
-		run()
-	} else if !a.Handback.WithStableSetup(run) {
+	if !a.withStableSetup(run) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": setupBusy})
 	}
 }
