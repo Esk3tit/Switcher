@@ -530,7 +530,8 @@ computer without a Codex login of its own showed Codex as not signed in.
 Settings and `switcher setup --json` report such an entry as `outdated`;
 `switcher setup codex` (Update Codex config) replaces it in place, keeping
 the recorded previous provider and the rest of the file, then Codex and
-T3 Code need a restart. An older entry Switcher has no record of needs
+T3 Code need a restart. The older entry does not come back: a later undo
+gives Codex the provider it had before Switcher was first set up. An older entry Switcher has no record of needs
 `switcher setup codex --remove-legacy` first, then `switcher setup codex`.
 Both are for a Codex that selects Switcher's entry: when another provider is
 selected, setup would take that choice over, so the entry is only reported

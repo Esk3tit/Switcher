@@ -245,9 +245,12 @@ on`), `menu_usage_bars`,
   entry with `requires_openai_auth = true`, so Codex asks for its own login
   although Switcher signs every request. Repair it only when `condition` is
   `misconfigured` (Codex selects Switcher's entry): with
-  `install_action: "update"` run `switcher setup codex --json` (no `--yes`:
-  `--undo` reverses it); with `ownership: "legacy_candidate"` the entry has
-  no record, so run `switcher setup codex --remove-legacy --json`, then
+  `install_action: "update"` run `switcher setup codex --json` (no `--yes`).
+  It cannot be taken back to the older entry: a later
+  `switcher setup codex --undo --json` removes Switcher's entry and gives
+  Codex back the provider it had before Switcher was first set up. With
+  `ownership: "legacy_candidate"` the entry has no record, so run
+  `switcher setup codex --remove-legacy --json`, then
   `switcher setup codex --json`. Then tell the user to restart Codex and
   T3 Code. With `condition` `not_selected` or `other_provider` the user chose
   another provider in Codex's config, or removed its provider line: Codex is
