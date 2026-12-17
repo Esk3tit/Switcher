@@ -38,7 +38,7 @@ func checkAt(path string, port int) (Status, error) {
 }
 
 func (src snapshot) status(port int) Status {
-	st := statusOf(src.raw, src.exists, src.j, src.j.Phase == "active", port)
+	st := statusOf(src, port)
 	if src.j.Phase == "prepared" {
 		s, err := src.settle()
 		switch {
@@ -70,14 +70,13 @@ func (src snapshot) status(port int) Status {
 			return
 		}
 		target := change.target
-		outcome := statusOf(target.raw, target.exists, target.j, target.j.Phase == "active", port).Outcome
 		changed := src.exists != target.exists || !bytes.Equal(src.raw, target.raw)
 		if op == restore && !changed {
 			label = "Clear interrupted change"
 		}
 		st.Offers = append(st.Offers, Offer{
 			Action: action, Label: label, Route: string(op), Command: "switcher setup codex" + flag,
-			FileChanged: changed, Outcome: outcome,
+			FileChanged: changed, Outcome: statusOf(target, port).Outcome,
 		})
 	}
 	undo := func() { offer(restore, "restore", "Undo", " --undo") }
@@ -111,14 +110,14 @@ func (src snapshot) status(port int) Status {
 }
 
 // statusOf describes a file whose record names no interrupted operation.
-func statusOf(raw []byte, exists bool, j journal, tracked bool, port int) Status {
+func statusOf(src snapshot, port int) Status {
 	status := newStatus(port)
-	if !exists {
+	if !src.exists {
 		status.ProviderKnown = true
 		return status
 	}
-	readSelection(&status, raw)
-	layout, err := parseLayout(raw)
+	readSelection(&status, src.raw)
+	layout, err := parseLayout(src.raw)
 	if err != nil {
 		status.Condition = "invalid"
 		var quotes *TripleQuotesError
@@ -130,54 +129,39 @@ func statusOf(raw []byte, exists bool, j journal, tracked bool, port int) Status
 		}
 		return status
 	}
-	if tracked && !entryGone(layout, j) {
-		if _, err := ownedBlockSpan(raw, layout, j.OwnedBlock); err != nil {
+	entry, ownership := src.j, "tracked"
+	switch {
+	case src.j.Phase == "active" && !entryGone(layout, src.j):
+		if _, err := ownedBlockSpan(src.raw, layout, src.j.OwnedBlock); err != nil {
 			status.Condition, status.Ownership = "conflict", "conflict"
 			return status
 		}
-		status.Ownership, status.Outdated = "tracked", outdated(j)
-		if layout.selected == "switcher" && layout.selection.valid() && string(raw[layout.selection.start:layout.selection.end]) != j.OwnedLine {
-			status.Condition, status.Ownership = "conflict", "conflict"
-			return status
-		}
-		if layout.selected != "switcher" || !layout.selection.valid() || string(raw[layout.selection.start:layout.selection.end]) != j.OwnedLine {
-			status.Condition = "not_selected"
-			return status
-		}
-		if j.InstalledPort == port && !status.Outdated {
-			status.Condition = "ready"
-		} else {
-			status.Condition = "misconfigured"
-		}
-		return status
-	}
-	if layout.block.valid() {
-		legacy, known := knownLegacy(raw, layout)
+	case layout.block.valid():
+		legacy, known := knownLegacy(src.raw, layout)
 		if !known {
 			status.Condition, status.Ownership = "conflict", "conflict"
 			return status
 		}
-		status.Ownership = "legacy_candidate"
-		status.Outdated = outdated(legacy)
-		if layout.selected == "switcher" && (!layout.selection.valid() || string(raw[layout.selection.start:layout.selection.end]) != legacy.OwnedLine) {
-			status.Condition, status.Ownership = "conflict", "conflict"
-			return status
-		}
-		if layout.selected == "switcher" && legacy.InstalledPort == port {
-			status.Condition = "ready"
-		} else {
-			status.Condition = "not_selected"
-		}
-		if layout.selected == "switcher" && (legacy.InstalledPort != port || status.Outdated) {
+		entry, ownership = legacy, "legacy_candidate"
+	default:
+		switch {
+		case layout.selected == providerID:
 			status.Condition = "misconfigured"
+		case status.ProviderKnown && status.ProviderPresent:
+			status.Condition = "other_provider"
 		}
 		return status
 	}
-	if status.ProviderKnown && status.ProviderPresent && layout.selected != "switcher" {
-		status.Condition = "other_provider"
-	}
-	if layout.selected == "switcher" {
+	status.Ownership, status.Outdated = ownership, outdated(entry)
+	switch {
+	case layout.selected != providerID:
+		status.Condition = "not_selected"
+	case layout.line != entry.OwnedLine:
+		status.Condition, status.Ownership = "conflict", "conflict"
+	case entry.InstalledPort != port || status.Outdated:
 		status.Condition = "misconfigured"
+	default:
+		status.Condition = "ready"
 	}
 	return status
 }

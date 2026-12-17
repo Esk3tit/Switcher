@@ -635,7 +635,7 @@ func recoverAt(path string, port int) (Status, error) {
 	if err != nil {
 		return status, err
 	}
-	return statusOf(raw, exists, s.journal, s.state == owned, port), nil
+	return statusOf(snapshot{raw, exists, s.journal}, port), nil
 }
 
 // execute takes a fresh snapshot under the lock. An offer is never a
