@@ -85,7 +85,7 @@ jobs:
   # repository and its dependencies, and nothing they do may reach the job
   # that builds what ships.
   verify-mac:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -109,7 +109,7 @@ jobs:
   # the attestation's signing identity.
   build:
     needs: [verify-linux, verify-mac]
-    runs-on: macos-15
+    runs-on: macos-26
     permissions:
       contents: read
     env:
