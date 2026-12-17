@@ -74,7 +74,7 @@ func plan(src snapshot, op operation, port int) (editPlan, error) {
 				}
 				return editPlan{target: target}, nil
 			}
-			return src.transaction(out, next, next.Operation)
+			return src.transaction(out, next)
 		}
 	} else {
 		switch s.state {
@@ -86,8 +86,8 @@ func plan(src snapshot, op operation, port int) (editPlan, error) {
 			if err != nil {
 				return editPlan{}, err
 			}
-			j.TargetPort = j.InstalledPort
-			return src.transaction(out, j, "restore")
+			j.Operation, j.TargetPort = "restore", j.InstalledPort
+			return src.transaction(out, j)
 		}
 	}
 
@@ -101,8 +101,8 @@ func plan(src snapshot, op operation, port int) (editPlan, error) {
 			if err != nil {
 				return editPlan{}, err
 			}
-			j.TargetPort = port
-			return src.transaction(out, j, "install")
+			j.Operation, j.TargetPort = "install", port
+			return src.transaction(out, j)
 		}
 		if layout.selected == providerID {
 			return editPlan{}, ErrLegacyOwnershipUnknown
@@ -133,30 +133,31 @@ func plan(src snapshot, op operation, port int) (editPlan, error) {
 	return editPlan{target: target, backup: true, legacy: true}, nil
 }
 
-func (src snapshot) transaction(out []byte, j journal, operation string) (editPlan, error) {
+func (src snapshot) transaction(out []byte, j journal) (editPlan, error) {
+	restoring := j.Operation == "restore"
 	port := j.TargetPort
-	if operation == "restore" {
+	if restoring {
 		port = 0
 	}
 	if err := verifyEdit(src.raw, out, j.OriginalLine, port); err != nil {
 		return editPlan{}, err
 	}
-	j.Phase, j.Operation = "prepared", operation
+	j.Phase = "prepared"
 	j.SourceDigest, j.TargetDigest = digest(src.raw), digest(out)
 	j.SourceExists = src.exists
-	j.TargetExists = !(operation == "restore" && j.CreatedConfig && len(out) == 0)
+	j.TargetExists = !(restoring && j.CreatedConfig && len(out) == 0)
 	// The prepared record includes all the final record's fields and
 	// the source/target metadata. It is the larger of the two writes.
 	if _, err := encodeJournal(j); err != nil {
 		return editPlan{}, err
 	}
 	target := snapshot{out, j.TargetExists, journal{Path: j.Path}}
-	if operation != "restore" {
+	if !restoring {
 		entry := ownedEntry{j.OwnedBlock, j.InstalledPort}
 		if j.TargetBlock != "" {
 			entry = ownedEntry{j.TargetBlock, j.TargetPort}
 		}
 		target.j = settledAs(j, entry)
 	}
-	return editPlan{target: target, prepared: j, backup: operation == "install" && src.exists}, nil
+	return editPlan{target: target, prepared: j, backup: j.Operation == "install" && src.exists}, nil
 }

@@ -683,11 +683,14 @@ func (change editPlan) commit(f *configFiles, src snapshot) error {
 	if change.legacy {
 		return f.replace(f.base, change.target.raw, expectedFile{digest(src.raw), true})
 	}
-	if change.prepared.Phase != "" {
+	switch {
+	case change.prepared.Phase != "":
 		if err := commitFile(f, change.prepared, change.target.raw); err != nil {
 			return err
 		}
-	} else if src.j != change.target.j {
+	case src.j == change.target.j:
+		return nil
+	default:
 		// A record-only change (including clearing a stopped operation)
 		// must still describe the file on disk.
 		raw, exists, err := f.read(f.base, false)
@@ -697,8 +700,6 @@ func (change editPlan) commit(f *configFiles, src snapshot) error {
 		if exists != src.exists || !bytes.Equal(raw, src.raw) {
 			return fmt.Errorf("%w: config changed before settling record", ErrConfigConflict)
 		}
-	} else {
-		return nil
 	}
 	if change.target.j.Phase == "" {
 		if err := f.remove(journalName); err != nil {
