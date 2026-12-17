@@ -106,6 +106,9 @@ type Offer struct {
 	Outcome     Outcome `json:"outcome"`
 }
 
+// Connects reports that the action points Codex at Switcher.
+func (o Offer) Connects() bool { return operation(o.Route).connects() }
+
 // Outcome is what config.toml and Switcher's record hold, now or after an
 // offered action. Only the server sets HandedBack: hand-back is its policy.
 type Outcome struct {
@@ -147,6 +150,30 @@ func (e *TripleQuotesError) Is(target error) bool {
 	return target == ErrTripleQuotes || target == ErrConfigConflict
 }
 
+// refusals are the known reasons nothing was changed and what each means,
+// the more specific first: one error can be several of them.
+var refusals = []struct {
+	err  error
+	fact string
+}{
+	{ErrHandedBack, "Switcher is handed back, and while it is, it does not point Codex at itself."},
+	{ErrSelectionChanged, "Codex's config.toml does not select Switcher."},
+	{ErrEntryRemoved, "Codex's config.toml changed after an interrupted change and no longer has Switcher in it."},
+	{ErrLegacyOwnershipUnknown, "an older Switcher's entry in Codex's config.toml has no record of the provider selected before it."},
+	{ErrInvalidConfig, "Codex's config.toml is not valid TOML."},
+	{ErrConfigConflict, "Switcher's own lines in Codex's config.toml are not as Switcher wrote them, or the file has a form Switcher does not edit."},
+}
+
+// Refused reports that Switcher declined the change, rather than failed at it.
+func Refused(err error) bool {
+	for _, refusal := range refusals {
+		if errors.Is(err, refusal.err) {
+			return true
+		}
+	}
+	return false
+}
+
 // Describe says what a refused setup, undo or reselect means, as facts:
 // what happened and what config.toml holds. It never says what to do next;
 // that is the status's to offer. A failure that is not one of the known
@@ -161,21 +188,13 @@ func Describe(err error) string {
 
 func describe(err error) string {
 	var quotes *TripleQuotesError
-	switch {
-	case errors.As(err, &quotes):
+	if errors.As(err, &quotes) {
 		return fmt.Sprintf("Nothing was changed: Codex's config.toml has three quote marks in a row on line %d (a multiline string, or inside a comment or another string), and Switcher does not edit a file that has them anywhere.", quotes.Line)
-	case errors.Is(err, ErrHandedBack):
-		return "Nothing was changed: Switcher is handed back, and while it is, it does not point Codex at itself."
-	case errors.Is(err, ErrSelectionChanged):
-		return "Nothing was changed: Codex's config.toml does not select Switcher."
-	case errors.Is(err, ErrEntryRemoved):
-		return "Nothing was changed: Codex's config.toml changed after an interrupted change and no longer has Switcher in it."
-	case errors.Is(err, ErrLegacyOwnershipUnknown):
-		return "Nothing was changed: an older Switcher's entry in Codex's config.toml has no record of the provider selected before it."
-	case errors.Is(err, ErrInvalidConfig):
-		return "Nothing was changed: Codex's config.toml is not valid TOML."
-	case errors.Is(err, ErrConfigConflict):
-		return "Nothing was changed: Switcher's own lines in Codex's config.toml are not as Switcher wrote them, or the file has a form Switcher does not edit."
+	}
+	for _, refusal := range refusals {
+		if errors.Is(err, refusal.err) {
+			return "Nothing was changed: " + refusal.fact
+		}
 	}
 	return "Codex's config.toml could not be changed."
 }
@@ -189,12 +208,13 @@ func causeOf(err error) string {
 		return ""
 	}
 	cause := err.Error()
-	for _, known := range []error{ErrHandedBack, ErrSelectionChanged, ErrEntryRemoved, ErrLegacyOwnershipUnknown, ErrInvalidConfig, ErrConfigConflict} {
-		if cause == known.Error() {
+	for _, refusal := range refusals {
+		known := refusal.err.Error()
+		if cause == known {
 			return ""
 		}
 		// The refusal is already said; its details are the cause.
-		cause = strings.TrimPrefix(cause, known.Error()+": ")
+		cause = strings.TrimPrefix(cause, known+": ")
 	}
 	return cause
 }

@@ -13,7 +13,7 @@ func offered(st Status, action string) bool {
 }
 
 func hasConnectOffer(st Status) bool {
-	return slices.ContainsFunc(st.Offers, func(o Offer) bool { return operation(o.Route).connects() })
+	return slices.ContainsFunc(st.Offers, Offer.Connects)
 }
 
 // Each offer runs on its own copy of the file and record (the record's
