@@ -33,6 +33,9 @@ import (
 // Codex is Switcher's Codex setup, codexcfg in production.
 type Codex interface {
 	Check() codexcfg.Status
+	// Recover is Check once an interrupted change is over, for undoing the
+	// setup next. Only the record of an entry that is gone changes.
+	Recover() (codexcfg.Status, error)
 	Install() error
 	Uninstall() error
 	UninstallLegacy() error
@@ -431,10 +434,16 @@ func (m *Manager) HandBack(ctx context.Context) (Status, error) {
 
 func (m *Manager) handBackCodex(ctx context.Context, rec *record, checkpoint func() error, note func(tool, outcome, message string), undo *[]func() error) error {
 	c := m.deps.Codex
-	status := c.Check()
+	// A stopped undo is finished as one, so setting Switcher up again does
+	// not bring the entry back.
+	undoing := c.Check().PendingOperation == "restore"
+	status, err := c.Recover()
+	if err != nil {
+		return codexConfigError(err)
+	}
 	// Only a Codex that used Switcher is pointed at it again afterwards; an
 	// entry the user had switched away from is just removed.
-	inUse := status.Condition == "ready" || status.Condition == "misconfigured"
+	inUse := !undoing && (status.Condition == "ready" || status.Condition == "misconfigured")
 	uninstall := func(kind string, run func() error) error {
 		if inUse {
 			rec.CodexConfig = kind
@@ -461,8 +470,10 @@ func (m *Manager) handBackCodex(ctx context.Context, rec *record, checkpoint fun
 			return err
 		}
 		note("codex", "done", "Switcher's entry is gone from Codex's config; Codex uses OpenAI directly.")
-	case status.Condition == "pending" || status.Condition == "conflict" || status.Condition == "invalid":
-		return errors.New("Codex's config.toml changed outside Switcher or is invalid; fix it, or remove the [model_providers.switcher] entry yourself")
+	case status.Condition == "conflict" || status.Condition == "invalid":
+		return codexConfigError(nil)
+	case undoing:
+		note("codex", "done", "Codex uses its previous provider again.")
 	case rec.CodexConfig != "":
 		note("codex", "unchanged", "Codex still uses its previous provider; setting Switcher up again points it at Switcher.")
 	default:
@@ -518,6 +529,15 @@ func (m *Manager) handBackCodex(ctx context.Context, rec *record, checkpoint fun
 	}
 	note("codex-login", "done", "Codex is now logged in as "+account.Email+" and refreshes that login itself.")
 	return nil
+}
+
+// codexConfigError says how to get past a config.toml Switcher cannot edit.
+func codexConfigError(err error) error {
+	message := errors.New("Codex's config.toml changed outside Switcher or is invalid; fix it, or remove both of Switcher's settings yourself: the model_provider = \"switcher\" line and the [model_providers.switcher] table")
+	if err != nil {
+		return fmt.Errorf("%w (%w)", message, err)
+	}
+	return message
 }
 
 // SetUp redoes what the hand-back undid and lets Switcher use its accounts

@@ -23,6 +23,17 @@ type configFiles struct {
 	path string
 }
 
+// maxFileSize is the largest file Switcher reads, and so the largest it
+// writes: it could not recover from one it cannot read back.
+const maxFileSize = 4 << 20
+
+func checkSize(raw []byte) error {
+	if len(raw) > maxFileSize {
+		return fmt.Errorf("%w: file too large", ErrConfigConflict)
+	}
+	return nil
+}
+
 type expectedFile struct {
 	digest string
 	exists bool
@@ -130,11 +141,11 @@ func (f *configFiles) read(name string, private bool) ([]byte, bool, error) {
 	if err := f.checkFile(fd, private); err != nil {
 		return nil, false, err
 	}
-	raw, err := io.ReadAll(io.LimitReader(file, 4<<20+1))
-	if err != nil || len(raw) > 4<<20 {
-		return nil, false, fmt.Errorf("%w: config file too large or unreadable", ErrConfigConflict)
+	raw, err := io.ReadAll(io.LimitReader(file, maxFileSize+1))
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: config file unreadable", ErrConfigConflict)
 	}
-	return raw, true, nil
+	return raw, true, checkSize(raw)
 }
 
 func (f *configFiles) temp(data []byte) (string, error) {
@@ -166,6 +177,9 @@ func (f *configFiles) temp(data []byte) (string, error) {
 }
 
 func (f *configFiles) replace(name string, data []byte, expected ...expectedFile) error {
+	if err := checkSize(data); err != nil {
+		return err
+	}
 	if _, exists, err := f.read(name, name != f.base); err != nil {
 		return err
 	} else if exists && name == ".switcher.lock" {

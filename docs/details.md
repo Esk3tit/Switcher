@@ -535,9 +535,27 @@ gives Codex the provider it had before Switcher was first set up. An older entry
 `switcher setup codex --remove-legacy` first, then `switcher setup codex`.
 Both are for a Codex that selects Switcher's entry: when another provider is
 selected, setup would take that choice over, so the entry is only reported
-(`--remove-legacy` alone removes it and keeps the choice). An interrupted
-undo is finished with `switcher setup codex --undo`. An entry someone edited
-is left alone and reported as a conflict. Going back
+(`--remove-legacy` alone removes it and keeps the choice). An entry someone
+edited is left alone and reported as a conflict.
+
+An interrupted change is finished by running the same command again, also
+when config.toml was edited meanwhile: Switcher goes by what the file holds.
+If you have since picked another provider, deleted the file or taken
+Switcher's entry out, setup stops once and says so instead of overriding
+that; run again, it is a new setup. Undo still takes the entry out and keeps
+the provider you picked. While Codex selects Switcher, the provider line and
+the entry must be a pair Switcher wrote; if either was edited, setup, undo
+and hand-back change nothing and the change stays on record. Put the lines
+back, or remove both (the `model_provider = "switcher"` line and the
+`[model_providers.switcher]` table), and run the command again.
+
+Setup and undo compare the file before and after an edit and refuse to save
+one that would change anything but Switcher's own lines; a last line without
+a line ending gets one, which undo leaves. A setting added to Switcher's
+table, under a header of its own too, is an edit of the entry. An entry
+copied in by hand that is identical to the recorded one counts as
+Switcher's, and so does an entry left behind by an interrupted change once
+Codex selects another provider, if it is one Switcher wrote there. Going back
 to an older Switcher afterwards: hand Codex back or run
 `switcher setup codex --undo` first, since an older Switcher does not accept
 the new entry's record.

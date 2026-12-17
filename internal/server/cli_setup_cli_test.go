@@ -93,3 +93,42 @@ func TestCLIFollowsWhatCodexStatusOffers(t *testing.T) {
 		t.Fatalf("after reconnecting: %+v", got)
 	}
 }
+
+// An update of Codex's entry stopped partway, and the user has since picked
+// another provider: setup says so and leaves it, then runs only when asked.
+func TestCLIDoesNotResumeASetupTheUserTookOut(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := codexcfg.InstallAt(configPath, 8787); err != nil {
+		t.Fatal(err)
+	}
+	recordPath := configPath + ".switcher-state.json"
+	raw, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.Replace(raw, []byte(`"phase": "active",`), []byte(`"phase": "prepared", "target_port": 9123, "source_digest": "a", "target_digest": "b",`), 1)
+	raw = bytes.Replace(raw, []byte(`"operation": ""`), []byte(`"operation": "update"`), 1)
+	if err := os.WriteFile(recordPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const mine = "model_provider = \"mine\"\n"
+	if err := os.WriteFile(configPath, []byte(mine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &API{Settings: settings.New(t.TempDir()), CodexConfigPath: configPath, Port: 9123}
+	mux := http.NewServeMux()
+	a.Register(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	code, out, errOut := runCLI(t, srv.URL, "setup", "codex", "--json")
+	if code == 0 || !strings.Contains(out+errOut, "no longer has Switcher in it") {
+		t.Fatalf("resumed setup: %d %s %s", code, out, errOut)
+	}
+	if got, _ := os.ReadFile(configPath); string(got) != mine {
+		t.Fatalf("the user's provider was replaced: %q", got)
+	}
+	if got := codexcfg.Check(configPath, 9123); got.Condition != "other_provider" {
+		t.Fatalf("afterwards: %+v", got)
+	}
+}

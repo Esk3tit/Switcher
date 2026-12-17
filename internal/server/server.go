@@ -364,13 +364,15 @@ func writeCodexSetupError(w http.ResponseWriter, err error) {
 	code, message := http.StatusInternalServerError, "Could not update Codex configuration"
 	switch {
 	case errors.Is(err, codexcfg.ErrSelectionChanged):
-		code, message = http.StatusConflict, "Codex selected another provider; reselect Switcher explicitly"
+		code, message = http.StatusConflict, "Codex selects another provider, so nothing was changed; select Switcher again only if Codex should use it"
+	case errors.Is(err, codexcfg.ErrEntryRemoved):
+		code, message = http.StatusConflict, "Codex's configuration changed after an interrupted setup and no longer has Switcher in it, so nothing was changed; set Codex up again only if it should use Switcher"
 	case errors.Is(err, codexcfg.ErrLegacyOwnershipUnknown):
 		code, message = http.StatusConflict, "Legacy Switcher setup has no recoverable previous selection"
 	case errors.Is(err, codexcfg.ErrInvalidConfig):
 		code, message = http.StatusConflict, "Fix the existing Codex configuration before configuring Switcher"
 	case errors.Is(err, codexcfg.ErrConfigConflict):
-		code, message = http.StatusConflict, "Codex configuration changed or cannot be safely edited"
+		code, message = http.StatusConflict, "Codex configuration changed or cannot be safely edited, so nothing was changed. If Switcher's lines in it were edited, put them back, or remove both: the model_provider = \"switcher\" line and the [model_providers.switcher] table"
 	}
 	writeJSON(w, code, map[string]string{"error": message})
 }

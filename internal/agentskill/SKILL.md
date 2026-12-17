@@ -269,7 +269,17 @@ on`), `menu_usage_bars`,
   interrupted: finish it the way it was going, by `pending_operation`:
   `restore` (an undo) with `switcher setup codex --undo --json`, `reselect`
   with `switcher setup codex --reselect --json`, `install` or `update` with
-  `switcher setup codex --json`; any other command would reverse it.
+  `switcher setup codex --json`; any other command would reverse it. If that
+  fails because Codex selects another provider, or because its configuration
+  no longer has Switcher in it, the user changed it since: their file was
+  left alone and nothing is pending any more, so the same command would now
+  override their choice. Do not repeat it. Run `switcher setup --json`, tell
+  the user which provider is selected, and set Codex up again only if they
+  ask. If it fails because the configuration changed or cannot be safely
+  edited, someone edited Switcher's own lines: nothing was changed and the
+  change is still pending. Show the user those lines and ask whether to put
+  them back or to remove both, the `model_provider = "switcher"` line and
+  the `[model_providers.switcher]` table; then run the same command again.
   Switcher's entry says `requires_openai_auth = false`: Codex sends no login
   of its own to Switcher and never asks to sign in, so it needs no
   `codex login`; Codex's built-in image tool is then off. Other fields:

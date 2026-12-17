@@ -2,7 +2,9 @@ package handback
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -871,5 +873,177 @@ func TestAnOlderCodexEntryIsHandedBackAndSetUpAsTheCurrentOne(t *testing.T) {
 	if got := codexcfg.Check(f.codexPath, 8787); got.Condition != "ready" || got.Outdated ||
 		!strings.Contains(config, "requires_openai_auth = false") || strings.Contains(config, "requires_openai_auth = true") {
 		t.Fatalf("Codex after setup: %+v\n%s", got, config)
+	}
+}
+
+// Codex's config with its setup, or its undo, stopped partway. The record is
+// the one Switcher keeps while it writes; the file is still as it was before.
+func stoppedCodexChange(t *testing.T, f *fixture, operation string) {
+	t.Helper()
+	path := filepath.Join(filepath.Dir(f.codexPath), "config.toml.switcher-state.json")
+	var record map[string]any
+	if err := json.Unmarshal([]byte(readText(t, path)), &record); err != nil {
+		t.Fatal(err)
+	}
+	record["phase"], record["operation"], record["target_port"] = "prepared", operation, 8787
+	record["source_digest"], record["target_digest"] = "before", "after"
+	record["source_exists"], record["target_exists"] = true, true
+	raw, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := codexcfg.Check(f.codexPath, 8787); got.Condition != "pending" || got.PendingOperation != operation {
+		t.Fatalf("stopped %s: %+v", operation, got)
+	}
+}
+
+func TestHandBackFinishesAStoppedCodexChange(t *testing.T) {
+	for _, operation := range []string{"install", "update", "reselect", "restore"} {
+		t.Run(operation, func(t *testing.T) {
+			f := newFixture(t)
+			stoppedCodexChange(t, f, operation)
+			m := New(f.dir, f.deps())
+			if _, err := m.HandBack(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if got := readText(t, f.codexPath); got != `model_provider = "openai"`+"\n" {
+				t.Fatalf("after hand-back: %q", got)
+			}
+			if _, err := m.SetUp(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			// A user who was undoing the setup did not want it back.
+			if got := strings.Contains(readText(t, f.codexPath), "switcher"); got != (operation != "restore") {
+				t.Fatalf("after setting up again, Codex uses Switcher = %v", got)
+			}
+		})
+	}
+}
+
+func TestHandBackLeavesAProviderPickedAfterAStoppedCodexChange(t *testing.T) {
+	f := newFixture(t)
+	stoppedCodexChange(t, f, "update")
+	const mine = "model_provider = \"mine\"\n"
+	if err := os.WriteFile(f.codexPath, []byte(mine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := New(f.dir, f.deps())
+	if _, err := m.HandBack(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.SetUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := readText(t, f.codexPath); got != mine {
+		t.Fatalf("the user's provider was replaced: %q", got)
+	}
+}
+
+// What the hand-back says to do about an entry it cannot remove works.
+func TestHandBackWorksAfterRemovingAnEditedCodexEntryByHand(t *testing.T) {
+	f := newFixture(t)
+	edited := strings.Replace(readText(t, f.codexPath), `name = "Switcher"`, `name = "Mine"`, 1)
+	if err := os.WriteFile(f.codexPath, []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := New(f.dir, f.deps())
+	if _, err := m.HandBack(context.Background()); err == nil || !strings.Contains(err.Error(), "remove both of Switcher's settings") {
+		t.Fatalf("edited entry: %v", err)
+	}
+	if err := os.WriteFile(f.codexPath, []byte("model = \"gpt-5\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.HandBack(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing is left to claim an entry the user later adds by hand.
+	if _, err := os.Stat(f.codexPath + ".switcher-state.json"); !os.IsNotExist(err) {
+		t.Fatalf("the record outlived the entry: %v", err)
+	}
+}
+
+func TestAFailedHandBackStillKnowsCodexWasBeingUndone(t *testing.T) {
+	f := newFixture(t)
+	stoppedCodexChange(t, f, "restore")
+	config := readText(t, f.codexPath)
+	commented := strings.Replace(config, `"switcher"`, `"switcher" # mine`, 1)
+	m := New(f.dir, f.deps())
+	for _, step := range []struct {
+		config string
+		fails  bool
+	}{{commented, true}, {config, false}} {
+		if err := os.WriteFile(f.codexPath, []byte(step.config), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.HandBack(context.Background()); (err != nil) != step.fails {
+			t.Fatalf("hand-back: %v", err)
+		}
+	}
+	if _, err := m.SetUp(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := readText(t, f.codexPath); strings.Contains(got, "switcher") {
+		t.Fatalf("setting up again undid the undo: %q", got)
+	}
+}
+
+// Codex had no config.toml, setup stopped right after writing one, and the
+// user commented its provider line. The hand-back that refuses this must not
+// forget that Switcher made the file, so the next one removes it.
+func TestAFailedHandBackForgetsNothingAboutAStoppedSetup(t *testing.T) {
+	f := newFixture(t)
+	if err := codexcfg.Uninstall(f.codexPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(f.codexPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := codexcfg.InstallAt(f.codexPath, 8787); err != nil {
+		t.Fatal(err)
+	}
+	config := readText(t, f.codexPath)
+	sum := func(s string) string { d := sha256.Sum256([]byte(s)); return hex.EncodeToString(d[:]) }
+	recordPath := f.codexPath + ".switcher-state.json"
+	var record map[string]any
+	if err := json.Unmarshal([]byte(readText(t, recordPath)), &record); err != nil {
+		t.Fatal(err)
+	}
+	record["phase"], record["operation"], record["target_port"] = "prepared", "install", 8787
+	record["source_digest"], record["target_digest"], record["target_exists"] = sum(""), sum(config), true
+	raw, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(recordPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := New(f.dir, f.deps())
+	for _, edited := range []string{
+		strings.Replace(config, `"switcher"`, `"switcher" # mine`, 1),
+		strings.Replace(config, `name = "Switcher"`, `name = "Mine"`, 1),
+		config + "\n[model_providers.\"switcher\".http_headers]\nX = 'y'\n",
+		config + "\nx = [\n",
+	} {
+		if err := os.WriteFile(f.codexPath, []byte(edited), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.HandBack(context.Background()); err == nil {
+			t.Fatalf("handed back %q", edited)
+		}
+		if readText(t, f.codexPath) != edited || readText(t, recordPath) != string(raw) {
+			t.Fatalf("a refused hand-back changed the file or its record: %q", edited)
+		}
+	}
+	if err := os.WriteFile(f.codexPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.HandBack(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(f.codexPath); !os.IsNotExist(err) {
+		t.Fatalf("the file Switcher made is still there: %v", err)
 	}
 }

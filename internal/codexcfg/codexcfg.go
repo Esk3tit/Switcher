@@ -6,7 +6,6 @@ package codexcfg
 
 import (
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 
@@ -21,8 +20,13 @@ var (
 	// ErrLegacyOwnershipUnknown means an untracked Switcher-looking block
 	// cannot be removed without the explicit legacy-removal action.
 	ErrLegacyOwnershipUnknown = errors.New("legacy Switcher configuration has no ownership record")
-	// ErrSelectionChanged means a user switched away from Switcher after setup.
+	// ErrSelectionChanged means a user switched away from Switcher after setup,
+	// or chose another provider since an interrupted change stopped.
 	ErrSelectionChanged = errors.New("Codex provider selection changed")
+	// ErrEntryRemoved means an interrupted change was not resumed: the user
+	// has since changed the file, and Switcher is not in it. Only a new setup
+	// adds it.
+	ErrEntryRemoved = errors.New("the Codex configuration changed after an interrupted change and no longer has Switcher in it")
 )
 
 // Switcher's proxy owns Codex's authentication: it drops whatever
@@ -71,6 +75,12 @@ func UninstallLegacy(path string) error { return uninstallAt(path, true) }
 // provider. Ordinary InstallAt never takes over that selection silently.
 func ReselectAt(path string, port int) error { return installAt(path, port, true) }
 
+// Recover is Check for a caller about to undo the setup: it looks past an
+// interrupted change at what the file now holds. It drops a record whose
+// entry is gone and otherwise writes nothing, so whatever fails next leaves
+// the interrupted change on record.
+func Recover(path string, port int) (Status, error) { return recoverAt(path, port) }
+
 func blockForPort(port int) string { return templateForPort(block, port) }
 
 func templateForPort(template string, port int) string {
@@ -94,10 +104,7 @@ type Status struct {
 
 // Check is read-only. Interrupted transitions are reported as pending until
 // a later explicit InstallAt or Uninstall reconciles the journal.
-func Check(path string, port int) Status {
-	expected := fmt.Sprintf("http://127.0.0.1:%d/codex/v1", port)
-	return checkAt(path, port, expected)
-}
+func Check(path string, port int) Status { return checkAt(path, port) }
 
 func validateTOML(raw []byte) error {
 	var config map[string]any
