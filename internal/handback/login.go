@@ -67,8 +67,7 @@ func (t *transition) reverseLogin() error {
 		if verdict == loginRefreshed {
 			message += ", with the tokens Codex refreshed meanwhile"
 		}
-		message += "."
-		t.note("codex-login", "done", message+" Restart Codex if it is running, so it lets go of that login.")
+		t.note("codex-login", "done", message+". Restart Codex if it is running, so it lets go of that login.")
 		if t.rec.CodexConfig == "" {
 			t.note("codex-login", "warning", "Codex is signed out: sign it in again or set it up with Switcher.")
 		}

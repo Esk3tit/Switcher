@@ -3,6 +3,7 @@ package handback
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -427,42 +428,41 @@ type cannotRemoveLogin struct {
 func (c cannotRemoveLogin) RemoveLoginIfUnchanged(string) error { return c.err }
 
 func TestLoginDeletionFailure(t *testing.T) {
-	for _, proof := range []bool{true, false} {
-		f, m, _ := handedBackWithCodexLogin(t)
-		rec := *m.current()
-		if proof {
-			writeTestFile(t, codexcfg.AuthPath(f.codexPath), `{"tokens":{"refresh_token":"new","account_id":"acct"}}`)
-		} else {
-			rec.CodexLoginDigest = ""
-		}
-		f.codex = cannotRemoveLogin{f.codex, os.ErrPermission}
-		m = setCheckpoint(t, f, rec)
-		st, err := m.SetUp(t.Context())
-		if (err != nil) != proof || st.HandedBack != proof || f.accounts.handedBack != proof || (len(f.accounts.adopted) > 0) != proof {
-			t.Errorf("wrong reversal after deletion failure with proof=%v", proof)
-		}
-		if !proof && !strings.Contains(stepText(st), loginWarning) {
-			t.Error("missing login warning")
-		}
-		if _, err := os.Stat(codexcfg.AuthPath(f.codexPath)); err != nil {
-			t.Error("login was lost")
-		}
-	}
-}
-
-func TestKeptLoginBlocksReversalEvenWithoutDigest(t *testing.T) {
-	for _, proof := range []bool{true, false} {
-		f, m, _ := handedBackWithCodexLogin(t)
-		rec := *m.current()
-		if !proof {
-			rec.CodexLoginDigest = ""
-		}
-		const name = "auth.json.switcher-kept-test"
-		f.codex = cannotRemoveLogin{f.codex, errors.Join(codexcfg.ErrLoginKept, errors.New(name))}
-		m = setCheckpoint(t, f, rec)
-		st, err := m.SetUp(t.Context())
-		if !errors.Is(err, codexcfg.ErrLoginKept) || !st.HandedBack || !f.accounts.handedBack || !strings.Contains(stepText(st), name) {
-			t.Errorf("kept login was not reported with proof=%v", proof)
-		}
+	kept := fmt.Errorf("%w auth.json.switcher-kept-test", codexcfg.ErrLoginKept)
+	for _, tc := range []struct {
+		proof   bool
+		err     error
+		blocked bool
+	}{
+		{true, os.ErrPermission, true},
+		{false, os.ErrPermission, false},
+		{true, kept, true},
+		{false, kept, true},
+	} {
+		t.Run(fmt.Sprintf("digest=%t/%v", tc.proof, tc.err), func(t *testing.T) {
+			f, m, _ := handedBackWithCodexLogin(t)
+			rec := *m.current()
+			if tc.proof {
+				writeTestFile(t, codexcfg.AuthPath(f.codexPath), `{"tokens":{"refresh_token":"new","account_id":"acct"}}`)
+			} else {
+				rec.CodexLoginDigest = ""
+			}
+			f.codex = cannotRemoveLogin{f.codex, tc.err}
+			m = setCheckpoint(t, f, rec)
+			st, err := m.SetUp(t.Context())
+			if errors.Is(err, tc.err) != tc.blocked || (err != nil) != tc.blocked || st.HandedBack != tc.blocked || f.accounts.handedBack != tc.blocked || (len(f.accounts.adopted) > 0) != tc.proof {
+				t.Error("wrong reversal after deletion failure")
+			}
+			want := loginWarning
+			if tc.blocked {
+				want = tc.err.Error()
+			}
+			if !strings.Contains(stepText(st), want) {
+				t.Error("missing login warning")
+			}
+			if _, err := os.Stat(codexcfg.AuthPath(f.codexPath)); err != nil {
+				t.Error("login was lost")
+			}
+		})
 	}
 }

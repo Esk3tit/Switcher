@@ -185,7 +185,7 @@ func TestLoginCleanupUsesOriginalDirectory(t *testing.T) {
 	if err := files.failedLoginWrite(cause, created); err != cause {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir+"-old", "auth.json")); !os.IsNotExist(err) {
+	if left, err := os.ReadDir(dir + "-old"); err != nil || len(left) != 0 {
 		t.Error("left incomplete login in original directory")
 	}
 	if err := files.failedLoginWrite(cause, created); err != cause {

@@ -716,46 +716,29 @@ func TestMoneyWindowsShowTheSpend(t *testing.T) {
 	}
 }
 
-func TestTrayWarnsBeforeClearingDamagedHandBack(t *testing.T) {
-	f, ui, c, _ := newFixture(t)
-	f.set("handed_back", true)
-	f.set("handback_damaged", true)
-	c.Refresh(t.Context())
-	text := titles(find(ui.last(), "✓ Hand back").Children)
-	if !strings.Contains(text, "may still hold") || !strings.Contains(text, "Clear record") {
-		t.Fatalf("missing damaged confirmation: %s", text)
-	}
-	f.set("handbackReply", map[string]string{"notice": "Codex was not reconnected."})
-	c.Click(t.Context(), "hand-back:off")
-	if !strings.Contains(titles(ui.last()), "Codex was not reconnected.") {
-		t.Error("lost recovery warning")
-	}
-}
-
-func TestTrayWarnsBeforeClearingUnverifiedHandBack(t *testing.T) {
-	f, ui, c, _ := newFixture(t)
-	f.set("handed_back", true)
-	f.set("handback_unverified", true)
-	c.Refresh(t.Context())
-	text := titles(find(ui.last(), "✓ Hand back").Children)
-	if !strings.Contains(text, "may still hold") || !strings.Contains(text, "Clear record") {
-		t.Error("unverified confirmation missing")
-	}
-	f.set("handbackReply", map[string]string{"notice": "Codex may still hold a login. Codex was not reconnected. Available command: switcher setup codex"})
-	c.Click(t.Context(), "hand-back:off")
-	if text := titles(ui.last()); !strings.Contains(text, "may still hold") || !strings.Contains(text, "switcher setup codex") {
-		t.Error("lost combined notice")
-	}
-}
-
-func TestTrayShowsCodexSignOut(t *testing.T) {
-	f, ui, c, _ := newFixture(t)
-	f.set("handed_back", true)
-	c.Refresh(t.Context())
-	const notice = "Codex is signed out: sign it in again or set it up with Switcher."
-	f.set("handbackReply", map[string]string{"notice": notice})
-	c.Click(t.Context(), "hand-back:off")
-	if !strings.Contains(titles(ui.last()), notice) {
-		t.Error("lost sign-out notice")
+func TestTrayTurnsHandBackOffAndShowsTheNotice(t *testing.T) {
+	for _, tc := range []struct{ name, flag, notice string }{
+		{"damaged", "handback_damaged", "Codex was not reconnected."},
+		{"unverified", "handback_unverified", "Codex may still hold a login. Codex was not reconnected. Available command: switcher setup codex"},
+		{"signed out", "", "Codex is signed out: sign it in again or set it up with Switcher."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, ui, c, _ := newFixture(t)
+			f.set("handed_back", true)
+			if tc.flag != "" {
+				f.set(tc.flag, true)
+			}
+			c.Refresh(t.Context())
+			text := titles(find(ui.last(), "✓ Hand back").Children)
+			warned := strings.Contains(text, "may still hold") && strings.Contains(text, "Clear record")
+			if warned != (tc.flag != "") {
+				t.Errorf("wrong confirmation: %s", text)
+			}
+			f.set("handbackReply", map[string]string{"notice": tc.notice})
+			c.Click(t.Context(), "hand-back:off")
+			if !strings.Contains(titles(ui.last()), tc.notice) {
+				t.Error("lost the notice")
+			}
+		})
 	}
 }

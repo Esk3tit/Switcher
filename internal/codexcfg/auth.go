@@ -233,13 +233,12 @@ func WriteLogin(configPath string, tokens AuthTokens, now time.Time) (string, er
 
 func (f *configFiles) failedLoginWrite(cause error, created *os.File) error {
 	original, err := created.Stat()
-	if err != nil {
-		return errors.Join(ErrLoginWriteUncertain, cause, err)
+	if err == nil {
+		err = f.removeLogin(func(file *os.File) (bool, error) {
+			info, err := file.Stat()
+			return os.SameFile(original, info), err
+		})
 	}
-	err = f.removeLogin(func(file *os.File) (bool, error) {
-		info, err := file.Stat()
-		return err == nil && os.SameFile(original, info), err
-	})
 	if err != nil {
 		return errors.Join(ErrLoginWriteUncertain, cause, err)
 	}
@@ -264,34 +263,40 @@ func (f *configFiles) removeLogin(matches func(*os.File) (bool, error)) error {
 	if err != nil {
 		return err
 	}
-	var file *os.File // set only once checked, as keptLogin makes it private
-	var match bool
-	fd, err := unix.Openat(f.dir, aside, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	file, err := f.openLogin(aside)
+	match := false
 	if err == nil {
-		opened := os.NewFile(uintptr(fd), aside)
-		defer opened.Close()
-		if err = f.checkFile(fd, false); err == nil {
-			file = opened
-			match, err = matches(file)
-		}
+		defer file.Close()
+		match, err = matches(file)
 	}
-	// Link, never rename back: a newer login wins the original name.
-	if err != nil || !match {
-		if linkErr := unix.Linkat(f.dir, aside, f.dir, "auth.json", 0); linkErr != nil {
-			return f.keptLogin(aside, file, errors.Join(err, linkErr))
-		}
+	var stuck error
+	if !match || err != nil {
+		// Link, never rename back: a newer login wins the original name.
+		stuck = unix.Linkat(f.dir, aside, f.dir, "auth.json", 0)
 	}
-	if unlinkErr := unix.Unlinkat(f.dir, aside, 0); unlinkErr != nil {
-		return f.keptLogin(aside, file, errors.Join(err, unlinkErr))
+	if stuck == nil {
+		stuck = unix.Unlinkat(f.dir, aside, 0)
 	}
-	return err
+	if stuck == nil {
+		return err
+	}
+	if file != nil {
+		stuck = errors.Join(stuck, file.Chmod(0600))
+	}
+	return fmt.Errorf("%w %q: %w", ErrLoginKept, filepath.Join(filepath.Dir(f.path), aside), errors.Join(err, stuck))
 }
 
-func (f *configFiles) keptLogin(name string, file *os.File, cause error) error {
-	if file != nil {
-		cause = errors.Join(cause, file.Chmod(0600))
+// openLogin returns no file unless it is a regular one this user owns.
+func (f *configFiles) openLogin(name string) (*os.File, error) {
+	fd, err := unix.Openat(f.dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
 	}
-	return fmt.Errorf("%w %q: %w", ErrLoginKept, filepath.Join(filepath.Dir(f.path), name), cause)
+	if err := f.checkFile(fd, false); err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), name), nil
 }
 
 // RemoveLoginIfUnchanged only removes the login observed by the caller.
