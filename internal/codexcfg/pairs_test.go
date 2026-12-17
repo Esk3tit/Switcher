@@ -134,6 +134,10 @@ func TestEveryPairOfSwitchersTwoSettingsAfterAStoppedChange(t *testing.T) {
 			"Switcher": providerLine + "\n", "Switcher, commented": providerLine + " # mine\n",
 			"provider from before": c.before, "third provider": "model_provider = \"third\"\n", "no provider": "",
 		}
+		if c.before != "" {
+			// The same provider in the user's own words is their choice too.
+			selections["provider from before, commented"] = strings.TrimSuffix(c.before, "\n") + " # stay direct\n"
+		}
 		for selectionName, selection := range selections {
 			for entryName, entry := range entries {
 				for _, elsewhere := range []string{"", project} {
@@ -141,6 +145,12 @@ func TestEveryPairOfSwitchersTwoSettingsAfterAStoppedChange(t *testing.T) {
 						// A release that did not record its target leaves it to
 						// the rest of the file, when that is as it was.
 						if !named && (record.TargetBlock == "" || elsewhere != "" || selection == "") {
+							continue
+						}
+						// A setting elsewhere changes what a release that did not
+						// record its target can tell, which the entries it wrote
+						// show; the full matrix adds it to every pair.
+						if elsewhere != "" && !fullMatrix && entryName != "recorded entry" && entryName != "new entry" {
 							continue
 						}
 						file := strings.Replace(both, record.OwnedLine, selection, 1)

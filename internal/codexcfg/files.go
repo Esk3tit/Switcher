@@ -27,6 +27,14 @@ type configFiles struct {
 // writes: it could not recover from one it cannot read back.
 const maxFileSize = 4 << 20
 
+// syncFile and syncDir make a write durable before the next step relies on
+// it. The package's tests, which never lose power, replace them with no-ops
+// to stay quick: macOS flushes the whole disk for each.
+var (
+	syncFile = (*os.File).Sync
+	syncDir  = unix.Fsync
+)
+
 func checkSize(raw []byte) error {
 	if len(raw) > maxFileSize {
 		return fmt.Errorf("%w: file too large", ErrConfigConflict)
@@ -71,7 +79,7 @@ func openConfigFiles(path string, create, locked bool) (*configFiles, error) {
 				return nil, err
 			}
 			if err == nil {
-				_ = unix.Fsync(dir)
+				_ = syncDir(dir)
 			}
 			child, openErr = unix.Openat(dir, part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		}
@@ -164,7 +172,7 @@ func (f *configFiles) temp(data []byte) (string, error) {
 		_ = unix.Unlinkat(f.dir, name, 0)
 		return "", err
 	}
-	if err := file.Sync(); err != nil {
+	if err := syncFile(file); err != nil {
 		file.Close()
 		_ = unix.Unlinkat(f.dir, name, 0)
 		return "", err
@@ -204,7 +212,7 @@ func (f *configFiles) replace(name string, data []byte, expected ...expectedFile
 	if err := unix.Renameat(f.dir, tmp, f.dir, name); err != nil {
 		return err
 	}
-	return unix.Fsync(f.dir)
+	return syncDir(f.dir)
 }
 
 func (f *configFiles) remove(name string, expected ...expectedFile) error {
@@ -230,7 +238,7 @@ func (f *configFiles) remove(name string, expected ...expectedFile) error {
 	if err := unix.Unlinkat(f.dir, name, 0); err != nil {
 		return err
 	}
-	return unix.Fsync(f.dir)
+	return syncDir(f.dir)
 }
 
 func (f *configFiles) backupOnce(data []byte) error {
@@ -246,5 +254,5 @@ func (f *configFiles) backupOnce(data []byte) error {
 	if err := unix.Linkat(f.dir, tmp, f.dir, name, 0); err != nil {
 		return fmt.Errorf("%w: backup: %v", ErrConfigConflict, err)
 	}
-	return unix.Fsync(f.dir)
+	return syncDir(f.dir)
 }

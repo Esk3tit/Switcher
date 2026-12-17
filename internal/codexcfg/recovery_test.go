@@ -194,8 +194,36 @@ func squeezed(s string) string {
 
 // The shapes whose states go through every edit; the others differ from them
 // only in how the file begins and ends, which undoing and setting up covers.
-// SWITCHER_FULL_MATRIX=1 runs every edit on every shape.
+// Each release, operation and stage is edited in one of them, in turn, so
+// the checks stay quick. SWITCHER_FULL_MATRIX=1 runs every edit on every
+// shape, and the pairs below with every other setting.
 var editedShapes = []string{"no file", "CRLF without final newline", "switcher without entry"}
+
+var fullMatrix = os.Getenv("SWITCHER_FULL_MATRIX") != ""
+
+// The tests never lose power, so flushing to disk only slows them; the full
+// matrix keeps it, to run as the app does.
+func init() {
+	if !fullMatrix {
+		syncFile = func(*os.File) error { return nil }
+		syncDir = func(int) error { return nil }
+	}
+}
+
+// edited reports whether a state goes through every edit: in the full matrix
+// all do, otherwise one shape of each group, the next one for the next group.
+func edited(s recordedState, groups map[string]int) bool {
+	if fullMatrix {
+		return true
+	}
+	group := s.Release + "/" + s.Operation + "/" + s.Stages[0]
+	turn, seen := groups[group]
+	if !seen {
+		turn = len(groups)
+		groups[group] = turn
+	}
+	return s.Shape == editedShapes[turn%len(editedShapes)]
+}
 
 func TestEveryRecordedStateRecovers(t *testing.T) {
 	raw, err := os.ReadFile("testdata/recorded_states.json")
@@ -208,7 +236,7 @@ func TestEveryRecordedStateRecovers(t *testing.T) {
 	}
 	states = append(states, currentStates(t, states)...)
 
-	checks := 0
+	checks, groups := 0, map[string]int{}
 	for _, s := range states {
 		port := 8787
 		if s.Operation == "update" || s.Operation == "upgrade and move" {
@@ -279,7 +307,7 @@ func TestEveryRecordedStateRecovers(t *testing.T) {
 			}
 			undone(t, path, original)
 		})
-		if !slices.Contains(editedShapes, s.Shape) && os.Getenv("SWITCHER_FULL_MATRIX") == "" {
+		if !edited(s, groups) {
 			continue
 		}
 		run("recovery alone only looks", func(t *testing.T, path string) {
