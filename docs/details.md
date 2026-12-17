@@ -306,7 +306,7 @@ required; OpenCode Go uses its own API key.
   (Settings → Command line & tools, the menu bar's Advanced submenu, the
   tray, or `switcher hand-back on --yes`)
   undoes its setup. It changes only this computer's Switcher, never a paired
-  host's, and both directions ask first. Codex gets its previous provider back; Claude Desktop's
+  host's, and both directions ask first. Switcher removes its entry from Codex's config.toml. Claude Desktop's
   settings are restored, and a Desktop still running keeps working through
   the relay on its own login until it restarts; sharing and the use of a
   paired host turn off, and stay off until Switcher is set up again. Claude Code and Codex keep their own logins; one with
@@ -314,12 +314,19 @@ required; OpenCode Go uses its own API key.
   the computer and keeps its login in `auth.json`, never in the keyring).
   Switcher then uses none of its accounts: no proxying, token refresh, usage
   poll, banked reset or Claude Code switch, because a refresh token rotated by two owners signs one of
-  them out. If a step fails, the ones before it are put back and nothing is
-  handed back. Turning it off redoes what was undone, from a record kept in
-  `~/.switcher/handback.json` and written before each change, so a hand-back
-  that stopped halfway is finished or set up again cleanly. It also takes
-  back the login Codex was given: Switcher keeps any tokens Codex refreshed
-  meanwhile and removes that `auth.json`, so the account has one owner again.
+  them out. Switcher checkpoints each change in
+  `~/.switcher/handback.json`. An interrupted hand-back can finish without
+  reconnecting Codex when Switcher can verify the recorded changes. On
+  failure Switcher first takes back any login it gave Codex, adopting
+  refreshed tokens, then rolls back the other tools.
+  A failed rollback keeps accounts stopped. On rollback or reversal the
+  record must be cleared before accounts resume. Codex reconnects last.
+  If that fails, hand-back is off and the result shows any setup offers.
+  An unreadable or invalid record keeps accounts stopped until explicit
+  `switcher hand-back off` clears it. This cannot reconnect Codex or
+  recover a login from the damaged record. An unverified record also
+  blocks retry. Before clearing it, review the
+  [Codex recovery rules](#codex-recovery).
 - **Linux**: the same server, dashboard, sharing and command line, with a tray
   icon instead of the menu bar app, `systemd-inhibit` for keep awake and a
   systemd user service for Start at login. See [Linux](linux.md).
@@ -498,8 +505,9 @@ A new provider lives in one package.
 ## Codex setup
 
 `switcher setup codex` (or `switcher install`) points the Codex user config at
-Switcher; `switcher setup codex --undo` (or `switcher uninstall`) restores the
-previous provider.
+Switcher. Both commands require the running server and respect hand-back,
+including with `--reselect`. `switcher setup codex --undo` (or `switcher uninstall`) removes
+the entry and restores the recorded selection or keeps your later choice.
 
 The entry it writes:
 
@@ -532,7 +540,8 @@ Settings and `switcher setup --json` report such an entry as `outdated`;
 the recorded previous provider and the rest of the file, then Codex and
 T3 Code need a restart. The older entry does not come back: a later undo
 gives Codex the provider it had before Switcher was first set up. An older entry Switcher has no record of needs
-`switcher setup codex --remove-legacy` first, then `switcher setup codex`.
+`switcher setup codex --remove-legacy` first. Check the offers again
+before reconnecting, and reconnect only on explicit request.
 Both are for a Codex that selects Switcher's entry: when another provider is
 selected, setup would take that choice over, so the entry is only reported
 (`--remove-legacy` alone removes it and keeps the choice). An entry someone
@@ -568,13 +577,14 @@ Setup, update, select-again, undo and hand-back follow four rules:
    - Both of Switcher's settings are gone: the record is dropped.
    An invalid config.toml is reported as invalid and the record kept. A
    command that fails forgets nothing, and hand-back only looks: it drops
-   a record only when Switcher's table is gone. The status
-   (`switcher setup --json`, Settings → CLI setup) shows what the next
-   command will find: `pending` only while something of the change is left
-   to finish, `conflict` (with `pending_operation`) while Switcher's lines
-   are edited, and once both settings are gone, the file as it is, never an
-   offer to resume. Connecting Codex to Switcher again is always your
-   explicit choice.
+   a record only when Switcher's table is gone. `pending` means there is
+   an interrupted change to finish. `conflict` with `pending_operation`
+   means it is still on record but cannot be settled safely. `stop_once`
+   means a later edit ended it. The only offer then is **Undo** if the
+   entry remains or **Clear interrupted change** if it is gone. Both use
+   `switcher setup codex --undo`. Clearing checks again that the entry
+   is absent and drops just the record. Connecting Codex to Switcher
+   again is always your explicit choice.
 4. **Check before saving.** Before writing, Switcher compares the file
    before and after the edit and refuses to save unless the result is at
    most 4 MiB, every other setting parses to the same value, every other
@@ -587,16 +597,29 @@ messages, on the command line, in hand-back and on the dashboard, state
 facts only: what happened, and which provider config.toml selects, read
 back from the file afterwards (`Codex's config.toml selects "ollama".`).
 They never name a command or an action to take; what can be done next
-comes only from the status (`install_action`, `restore_action`,
-`pending_operation` and the buttons in Settings → CLI setup). A test walks
-every condition and asserts that no message names a command or an action.
+comes from `offers` in setup status or the local removal result. Each button and the
+plain table's `offers:` column come from this list. Switcher plans each
+candidate in memory with the same checks used to save it. Its `outcome`
+shows the file and record facts expected afterwards. A blocked edit can
+carry a `refusal`, for example when adding the table to an inline
+`model_providers` value would make invalid TOML, or exceed 4 MiB.
+The command plans again under the file lock. File changes, permissions
+and backup failures can still affect the result.
 The selection is reported only from a file that parsed (`provider_known`;
 a file that does not parse selects nothing Switcher can know), with the
 address in the file's own `[model_providers.switcher]` table (`base_url`).
+`provider_present` distinguishes an empty provider from a missing line,
+and `table_present` distinguishes a missing address from a missing table.
 A failure that is not one of the refusals below (ownership, a lock,
 reading or writing the file) keeps its cause in parentheses. While
 Switcher is handed back (`handed_back`), it offers and does no pointing
-Codex at itself; `switcher hand-back off` does that.
+Codex at itself. Hand-back waits up to five seconds for server checks,
+edits and route probes in progress. New ones cannot start during the transition. The `busy` status
+has no offers while a transition runs. `switcher hand-back off` reverses
+what hand-back did. With nothing handed back, it reports `already_off`
+and no steps. After either transition, including a failure, the dashboard
+checks Codex again. If hand-back restores the entry during rollback, the
+Codex step reports the selection read back after that rollback.
 
 | Message | What it means |
 | --- | --- |
@@ -604,7 +627,7 @@ Codex at itself; `switcher hand-back off` does that.
 | Nothing was changed: Codex's config.toml does not select Switcher. | Another provider, or no provider line, was chosen since; Codex keeps it. The status shows what can be done with it. |
 | Nothing was changed: Codex's config.toml has three quote marks in a row on line N (a multiline string, or inside a comment or another string), and Switcher does not edit a file that has them anywhere. | Status `triple_quotes`, with `line`. Switcher cannot safely tell its lines from the inside of such a string, so it edits no file that has `"""` or `'''` anywhere, in a comment or inside an ordinary string too. Removing Switcher's lines does not change that. |
 | Nothing was changed: Codex's config.toml changed after an interrupted change and no longer has Switcher in it. | Nothing of the interrupted change is left to finish. |
-| Nothing was changed: an older Switcher's entry in Codex's config.toml has no record of the provider selected before it. | Status `legacy_candidate`; only the older entry can be removed. |
+| Nothing was changed: Switcher has no record of the previous provider in Codex's config.toml. | An older recognized entry can be removed. A provider line selecting Switcher without a table stays untouched. |
 | Nothing was changed: Codex's config.toml is not valid TOML. | Status `invalid` (an unfinished multiline string too). |
 | Nothing was changed: Switcher is handed back, and while it is, it does not point Codex at itself. | Status `handed_back`. |
 
@@ -628,14 +651,106 @@ to an older Switcher afterwards: hand Codex back or run
 `switcher setup codex --undo` first, since an older Switcher does not accept
 the new entry's record.
 
-`switcher uninstall` restores the previous Codex provider selection when
-Switcher recorded it during setup. Older, untracked configurations have no
-recoverable previous selection; use `switcher uninstall --legacy-remove` to
-remove only a recognized legacy Switcher entry. Codex setup respects an
-absolute, user-owned `CODEX_HOME` with no symlinked path components. The
-menu app can inspect that variable only if it was present in the app's own
-environment; a terminal-only override needs the CLI command. The first
-`.switcher-backup` of an existing config is kept.
+`switcher uninstall` and `switcher uninstall --legacy-remove` are aliases
+for `switcher setup codex --undo` and `switcher setup codex --remove-legacy`.
+All four remove locally under the profile lock. They work when setup
+status is unavailable, even with a broken server state or while handed
+back. For example, `CODEX_HOME=/path/to/profile switcher uninstall`
+targets another profile. A refusal names the file and reports only local
+removal offers. A recognized legacy entry has no recorded previous
+selection. The first `.switcher-backup` of an existing config is kept.
+
+An explicit `CODEX_HOME` must name an existing directory. Switcher resolves
+symlinks before following `..`, relative to the real working directory.
+The default is formed by joining `HOME` and `.codex` lexically, then
+resolving the existing part, including a symlinked `.codex`. A dangling
+link or non-directory fails. Switcher never substitutes another profile.
+
+Only one server can hold `~/.switcher/.server.lock`, even on different
+ports. The dashboard and hand-back use that server's profile. CLI setup
+status checks `codex_guarded_edits`. Connecting posts directly to the
+profile route, which requires the exact resolved config path. A mismatch
+names both files and edits neither. The CLI uses a guarded hand-back route
+as well. A 1.1.0 server lacks both routes. An older CLI or dashboard may
+still reconnect Codex during hand-back.
+
+### Codex recovery
+
+Hand-back records the resolved `codex_path`. After hand-back on, the CLI
+also checks its own profile. Other profiles can still select Switcher.
+Turning hand-back off resumes account use and reconnects recorded tools.
+It never removes Switcher's Codex entry. For a local removal use
+`CODEX_HOME=/path/to/profile switcher uninstall`.
+
+A Codex change is verified when the record names the profile and, for a
+login, includes the digest of the file Switcher wrote. A record with no
+Codex changes needs neither. Switcher derives `unverified` from the saved
+fields. It keeps accounts stopped and refuses `hand-back on` until the
+user explicitly clears the record with `switcher hand-back off`. A retry
+also stops if the claimed directory is missing or login storage changed
+to `keyring` or `auto`.
+
+- A 1.1.0 record has no profile path. Reversal leaves every Codex
+  configuration and login untouched. It warns about a recorded login.
+  For a recorded entry it reports the current selection or the available
+  setup command, or explains why setup is unavailable.
+- A recorded path must match the server's resolved profile exactly.
+  Switcher refuses a mismatch even if either directory is missing. A
+  symlink already present when the profile was resolved is fine. If the
+  resolved directory or an ancestor was replaced by a symlink, restore
+  the original before reversing hand-back. A different directory renamed
+  into the same path passes this check.
+- If the recorded directory is already missing when reversal starts,
+  Switcher skips Codex, warns about any recorded entry or login and
+  finishes without creating a folder. Reconnection replaces any provider
+  chosen in Codex during hand-back.
+- Moving or renaming the Codex folder during a hand-back command is
+  unsupported. Switcher cannot detect every move. If it detects that the
+  folder disappeared during login recovery or rollback, it keeps the
+  record and leaves accounts stopped. Restore the original folder before
+  retrying.
+- For a verified file login, Switcher takes back the login and adopts
+  refreshed credentials. Signing in again with the same account counts
+  as a refresh. With a recorded entry, Codex reconnects through Switcher.
+  Without one, the result says Codex is signed out. Sign in again with
+  `codex login` or connect Codex with `switcher setup codex` after
+  Switcher confirms it removed the previous login.
+- A different account's login stays in place. When a write was interrupted
+  before the digest was saved, Switcher never adopts credentials. With
+  the recorded path it removes a file only for an existing account with
+  the exact stored refresh token and no API key. An absent file needs no
+  cleanup. If a verified takeover fails during adoption or removal,
+  Switcher stays handed back so the operation can be retried.
+- During cleanup Switcher moves `auth.json` aside in the same directory
+  and verifies that file before deleting it. It restores a replacement
+  without overwriting a newer login. If both exist, Switcher stays
+  handed back and names the private `auth.json.switcher-kept-…` copy.
+  Keep both files private and check which login belongs to Codex before
+  retrying.
+- If Switcher stops abruptly between moving `auth.json` aside and
+  deleting it, a private (`0600`) login copy may remain in the Codex
+  folder as `.switcher-auth-*` or `auth.json.switcher-kept-*`. Codex
+  ignores both names. Once Codex works, delete the leftover copies.
+- Login files that cannot be verified, including unreadable files, a
+  deleted Switcher account and storage changed to `keyring` or `auto`,
+  are left alone with a warning. The login and configuration are read
+  through a pinned directory descriptor. A failed write whose cleanup
+  cannot be confirmed leaves the claim on record.
+
+**When Codex may still hold Switcher's login**, first identify the original
+Codex folder and confirm the login came from Switcher. Quit Codex and
+delete `auth.json` in that folder. Do not use `codex logout` or
+`codex login` to clear it. In Codex 0.178 both
+[clearing a login before signing in](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/cli/src/login.rs#L128-L159)
+and [logging out](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/login/src/auth/manager.rs#L3844-L3882)
+attempt revocation. The account may then need signing in to Switcher
+again. If Codex already refreshed that login, sign in to Switcher again
+either way.
+
+Moving a connected folder behind a symlink changes its ownership path.
+Move it back before removing the entry. A local removal racing hand-back
+can be reversed by a later `hand-back off`. Offline removal covers Codex
+only.
 
 ## Switching rules, precisely
 

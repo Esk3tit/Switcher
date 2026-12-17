@@ -68,7 +68,9 @@ func recorder(t *testing.T) (string, func() []string) {
 			io.WriteString(w, `{"status":"ok","antigravity_local":{"mode":"oauth","enabled":true}}`)
 		case "POST /api/claude/sync":
 			io.WriteString(w, `{"status":"ok","detail":"Added 3 session pointers."}`)
-		case "POST /api/cli-setup/codex/reselect":
+		case "GET /api/cli-setup":
+			io.WriteString(w, `{"codex_guarded_edits":true}`)
+		case "POST /api/cli-setup/codex/reselect/profile":
 			io.WriteString(w, `{"codex":{"condition":"ready","provider":"switcher","provider_known":true,"base_url":"http://127.0.0.1:8787/codex/v1","expected_url":"http://127.0.0.1:8787/codex/v1"}}`)
 		default:
 			http.NotFound(w, r)
@@ -151,7 +153,7 @@ func TestEveryFeatureHasACommand(t *testing.T) {
 		`POST /api/update`,
 		`POST /api/antigravity/local/mode {"mode":"oauth"}`,
 		`POST /api/claude/sync`,
-		`POST /api/cli-setup/codex/reselect`,
+		`POST /api/cli-setup/codex/reselect/profile?config_path=`,
 		`POST /api/quit`,
 	} {
 		if !strings.Contains(got, want) {

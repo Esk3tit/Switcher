@@ -119,9 +119,21 @@ func (a *API) saveCodexProbe(record codexProbeRecord) error {
 }
 
 func (a *API) handleCodexRouteTest(w http.ResponseWriter, r *http.Request) {
-	if !loopbackOnly(w, r) {
+	if !a.checkCodexProfile(w, r) {
 		return
 	}
+	if !a.withStableSetup(func() {
+		if a.handedBack() {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "Route not tested: Switcher is handed back."})
+			return
+		}
+		a.runCodexProbe(w, r)
+	}) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": setupBusy})
+	}
+}
+
+func (a *API) runCodexProbe(w http.ResponseWriter, r *http.Request) {
 	input, err := io.ReadAll(io.LimitReader(r.Body, 1))
 	if err != nil || len(input) != 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "route test takes no options or request body"})

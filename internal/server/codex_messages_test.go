@@ -3,8 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,7 +11,6 @@ import (
 
 	"switcher/internal/codexcfg"
 	"switcher/internal/handback"
-	"switcher/internal/settings"
 )
 
 // codexMessageRules are the phrases no message about Codex's config may
@@ -154,32 +151,30 @@ func TestCodexMessagesStateFactsOnly(t *testing.T) {
 	for _, state := range codexStates {
 		for _, command := range commands {
 			t.Run(state.name+"/"+strings.Join(command, " "), func(t *testing.T) {
-				path := filepath.Join(t.TempDir(), "config.toml")
+				path := filepath.Join(codexTempDir(t), "config.toml")
 				state.place(t, path)
-				a := &API{Settings: settings.New(t.TempDir()), CodexConfigPath: path, Port: 8787}
-				mux := http.NewServeMux()
-				a.Register(mux)
-				srv := httptest.NewServer(mux)
-				t.Cleanup(srv.Close)
-				_, out, errOut := runCLI(t, srv.URL, command...)
+				_, url := codexAPI(t, path)
+				_, out, errOut := runCLI(t, url, command...)
 				if command[0] == "setup" && len(command) == 1 {
 					for _, line := range strings.Split(out, "\n") {
 						if strings.HasPrefix(line, "Codex CLI") {
-							check(t, "the status table", line)
+							facts, _, _ := strings.Cut(line, "offers: ")
+							check(t, "the status table", facts)
 						}
 					}
 				} else {
 					// The CLI names itself before an error; that is not advice.
-					check(t, strings.Join(command, " "), out+strings.TrimPrefix(errOut, "switcher setup: "))
+					facts, _, _ := strings.Cut(out+strings.TrimPrefix(errOut, "switcher setup: "), "\nconfig.toml: ")
+					check(t, strings.Join(command, " "), facts)
 				}
 				messages++
 			})
 		}
 		for _, setUpAfter := range []bool{false, true} {
 			t.Run(state.name+"/hand-back", func(t *testing.T) {
-				path := filepath.Join(t.TempDir(), "config.toml")
+				path := filepath.Join(codexTempDir(t), "config.toml")
 				state.place(t, path)
-				m := handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(path, 8787)})
+				m := handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(path, 8787, nil)})
 				status, err := m.HandBack(context.Background())
 				if setUpAfter && err == nil {
 					status, err = m.SetUp(context.Background())
@@ -202,21 +197,17 @@ func TestCodexMessagesStateFactsOnly(t *testing.T) {
 // A finished undo reports the provider config.toml now selects: the one
 // the user picked after the undo stopped, not the one Switcher recorded.
 func TestCodexResultsAreReadBack(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
+	path := filepath.Join(codexTempDir(t), "config.toml")
 	codexStates[6].place(t, path) // interrupted undo, user picked ollama
-	a := &API{Settings: settings.New(t.TempDir()), CodexConfigPath: path, Port: 8787}
-	mux := http.NewServeMux()
-	a.Register(mux)
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	code, out, errOut := runCLI(t, srv.URL, "setup", "codex", "--undo")
+	_, url := codexAPI(t, path)
+	code, out, errOut := runCLI(t, url, "setup", "codex", "--undo")
 	if code != 0 || !strings.Contains(out, `"ollama"`) || strings.Contains(out, "openai") {
 		t.Fatalf("undo: %d %q %q", code, out, errOut)
 	}
 
-	path = filepath.Join(t.TempDir(), "config.toml")
+	path = filepath.Join(codexTempDir(t), "config.toml")
 	codexStates[6].place(t, path)
-	m := handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(path, 8787)})
+	m := handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(path, 8787, nil)})
 	status, err := m.HandBack(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -239,18 +230,14 @@ func TestTripleQuotesAreReportedWithTheirLine(t *testing.T) {
 		{"# notes\nmodel_provider = \"openai\"\n# see ''' in the docs\n", "3"},
 		{"developer_instructions = \"\"\"\nBe brief.\n\"\"\"\n", "1"},
 	} {
-		path := filepath.Join(t.TempDir(), "config.toml")
+		path := filepath.Join(codexTempDir(t), "config.toml")
 		writeConfig(t, path, tc.config)
-		a := &API{Settings: settings.New(t.TempDir()), CodexConfigPath: path, Port: 8787}
-		mux := http.NewServeMux()
-		a.Register(mux)
-		srv := httptest.NewServer(mux)
-		t.Cleanup(srv.Close)
-		_, out, _ := runCLI(t, srv.URL, "setup", "--json")
+		_, url := codexAPI(t, path)
+		_, out, _ := runCLI(t, url, "setup", "--json")
 		if !strings.Contains(out, `"condition":"triple_quotes"`) || !strings.Contains(out, `"line":`+tc.line) {
 			t.Fatalf("%q status: %s", tc.config, out)
 		}
-		code, out, errOut := runCLI(t, srv.URL, "setup", "codex")
+		code, out, errOut := runCLI(t, url, "setup", "codex")
 		if code == 0 || !strings.Contains(out+errOut, "three quote marks in a row on line "+tc.line) {
 			t.Fatalf("%q setup: %d %s %s", tc.config, code, out, errOut)
 		}

@@ -1,0 +1,530 @@
+{
+  "another provider beside the entry": {
+    "condition": "not_selected",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "tracked",
+    "provider_present": true,
+    "table_present": true,
+    "provider": "ollama",
+    "provider_known": true,
+    "base_url": "http://127.0.0.1:8787/codex/v1",
+    "offers": [
+      {
+        "action": "reselect",
+        "label": "Select Switcher again",
+        "route": "reselect",
+        "command": "switcher setup codex --reselect",
+        "file_changed": true,
+        "outcome": {
+          "condition": "ready",
+          "expected_url": "http://127.0.0.1:8787/codex/v1",
+          "ownership": "tracked",
+          "provider_present": true,
+          "table_present": true,
+          "provider": "switcher",
+          "provider_known": true,
+          "base_url": "http://127.0.0.1:8787/codex/v1"
+        }
+      },
+      {
+        "action": "restore",
+        "label": "Undo",
+        "route": "restore",
+        "command": "switcher setup codex --undo",
+        "file_changed": true,
+        "outcome": {
+          "condition": "other_provider",
+          "expected_url": "http://127.0.0.1:8787/codex/v1",
+          "ownership": "none",
+          "provider_present": true,
+          "provider": "ollama",
+          "provider_known": true
+        }
+      }
+    ],
+    "scope": "inspected_user_file"
+  },
+  "empty provider": {
+    "condition": "other_provider",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "none",
+    "provider_present": true,
+    "provider_known": true,
+    "offers": [
+      {
+        "action": "configure",
+        "label": "Configure Codex",
+        "route": "install",
+        "command": "switcher setup codex",
+        "file_changed": true,
+        "outcome": {
+          "condition": "ready",
+          "expected_url": "http://127.0.0.1:8787/codex/v1",
+          "ownership": "tracked",
+          "provider_present": true,
+          "table_present": true,
+          "provider": "switcher",
+          "provider_known": true,
+          "base_url": "http://127.0.0.1:8787/codex/v1"
+        }
+      }
+    ],
+    "scope": "inspected_user_file"
+  },
+  "entry edited": {
+    "condition": "conflict",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "conflict",
+    "provider_present": true,
+    "table_present": true,
+    "provider": "switcher",
+    "provider_known": true,
+    "base_url": "http://127.0.0.1:8787/codex/v1",
+    "offers": [],
+    "scope": "inspected_user_file"
+  },
+  "inline": {
+    "condition": "other_provider",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "none",
+    "provider_present": true,
+    "provider": "local",
+    "provider_known": true,
+    "offers": [],
+    "refusal": "Adding a Switcher table would make config.toml invalid (toml: expected model_providers to be a table, not a value).",
+    "scope": "inspected_user_file"
+  },
+  "interrupted setup, entry edited": {
+    "condition": "conflict",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "conflict",
+    "pending_operation": "install",
+    "provider_present": true,
+    "table_present": true,
+    "provider": "switcher",
+    "provider_known": true,
+    "base_url": "http://127.0.0.1:8787/codex/v1",
+    "offers": [],
+    "scope": "inspected_user_file"
+  },
+  "interrupted undo, user picked ollama": {
+    "condition": "stop_once",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "pending",
+    "pending_operation": "restore",
+    "provider_present": true,
+    "table_present": true,
+    "provider": "ollama",
+    "provider_known": true,
+    "base_url": "http://127.0.0.1:8787/codex/v1",
+    "offers": [
+      {
+        "action": "restore",
+        "label": "Undo",
+        "route": "restore",
+        "command": "switcher setup codex --undo",
+        "file_changed": true,
+        "outcome": {
+          "condition": "other_provider",
+          "expected_url": "http://127.0.0.1:8787/codex/v1",
+          "ownership": "none",
+          "provider_present": true,
+          "provider": "ollama",
+          "provider_known": true
+        }
+      }
+    ],
+    "scope": "inspected_user_file"
+  },
+  "interrupted update, provider line deleted": {
+    "condition": "stop_once",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "pending",
+    "pending_operation": "update",
+    "table_present": true,
+    "provider_known": true,
+    "base_url": "http://127.0.0.1:8787/codex/v1",
+    "offers": [
+      {
+        "action": "restore",
+        "label": "Undo",
+        "route": "restore",
+        "command": "switcher setup codex --undo",
+        "file_changed": true,
+        "outcome": {
+          "condition": "missing",
+          "expected_url": "http://127.0.0.1:8787/codex/v1",
+          "ownership": "none",
+          "provider_known": true
+        }
+      }
+    ],
+    "scope": "inspected_user_file"
+  },
+  "invalid": {
+    "condition": "invalid",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "none",
+    "offers": [],
+    "scope": "inspected_user_file"
+  },
+  "large": {
+    "condition": "missing",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "none",
+    "provider_known": true,
+    "offers": [],
+    "refusal": "file too large (4 MiB limit)",
+    "scope": "inspected_user_file"
+  },
+  "multiline string": {
+    "condition": "triple_quotes",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "conflict",
+    "provider_present": true,
+    "provider": "openai",
+    "provider_known": true,
+    "line": 2,
+    "offers": [],
+    "scope": "inspected_user_file"
+  },
+  "no address": {
+    "condition": "conflict",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "conflict",
+    "provider_present": true,
+    "table_present": true,
+    "provider": "switcher",
+    "provider_known": true,
+    "offers": [],
+    "scope": "inspected_user_file"
+  },
+  "no file": {
+    "condition": "missing",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "none",
+    "provider_known": true,
+    "offers": [
+      {
+        "action": "configure",
+        "label": "Configure Codex",
+        "route": "install",
+        "command": "switcher setup codex",
+        "file_changed": true,
+        "outcome": {
+          "condition": "ready",
+          "expected_url": "http://127.0.0.1:8787/codex/v1",
+          "ownership": "tracked",
+          "provider_present": true,
+          "table_present": true,
+          "provider": "switcher",
+          "provider_known": true,
+          "base_url": "http://127.0.0.1:8787/codex/v1"
+        }
+      }
+    ],
+    "scope": "inspected_user_file"
+  },
+  "older entry without a record": {
+    "condition": "misconfigured",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "legacy_candidate",
+    "outdated": true,
+    "provider_present": true,
+    "table_present": true,
+    "provider": "switcher",
+    "provider_known": true,
+    "base_url": "http://127.0.0.1:8787/codex/v1",
+    "offers": [
+      {
+        "action": "remove_legacy",
+        "label": "Remove legacy entry",
+        "route": "remove-legacy",
+        "command": "switcher setup codex --remove-legacy",
+        "file_changed": true,
+        "outcome": {
+          "condition": "missing",
+          "expected_url": "http://127.0.0.1:8787/codex/v1",
+          "ownership": "none",
+          "provider_known": true
+        }
+      }
+    ],
+    "scope": "inspected_user_file"
+  },
+  "openai": {
+    "condition": "other_provider",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "none",
+    "provider_present": true,
+    "provider": "openai",
+    "provider_known": true,
+    "offers": [
+      {
+        "action": "configure",
+        "label": "Configure Codex",
+        "route": "install",
+        "command": "switcher setup codex",
+        "file_changed": true,
+        "outcome": {
+          "condition": "ready",
+          "expected_url": "http://127.0.0.1:8787/codex/v1",
+          "ownership": "tracked",
+          "provider_present": true,
+          "table_present": true,
+          "provider": "switcher",
+          "provider_known": true,
+          "base_url": "http://127.0.0.1:8787/codex/v1"
+        }
+      }
+    ],
+    "scope": "inspected_user_file"
+  },
+  "openai handed back": {
+    "handed_back": true,
+    "condition": "other_provider",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "none",
+    "provider_present": true,
+    "provider": "openai",
+    "provider_known": true,
+    "offers": [],
+    "scope": "inspected_user_file"
+  },
+  "pending reselect": {
+    "condition": "pending",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "pending",
+    "pending_operation": "reselect",
+    "provider_present": true,
+    "table_present": true,
+    "provider": "switcher",
+    "provider_known": true,
+    "base_url": "http://127.0.0.1:8787/codex/v1",
+    "offers": [
+      {
+        "action": "reselect",
+        "label": "Resume Codex change",
+        "route": "reselect",
+        "command": "switcher setup codex --reselect",
+        "file_changed": false,
+        "outcome": {
+          "condition": "ready",
+          "expected_url": "http://127.0.0.1:8787/codex/v1",
+          "ownership": "tracked",
+          "provider_present": true,
+          "table_present": true,
+          "provider": "switcher",
+          "provider_known": true,
+          "base_url": "http://127.0.0.1:8787/codex/v1"
+        }
+      }
+    ],
+    "scope": "inspected_user_file"
+  },
+  "pending setup": {
+    "condition": "pending",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "pending",
+    "pending_operation": "install",
+    "provider_present": true,
+    "table_present": true,
+    "provider": "switcher",
+    "provider_known": true,
+    "base_url": "http://127.0.0.1:8787/codex/v1",
+    "offers": [
+      {
+        "action": "resume",
+        "label": "Resume Codex change",
+        "route": "install",
+        "command": "switcher setup codex",
+        "file_changed": false,
+        "outcome": {
+          "condition": "ready",
+          "expected_url": "http://127.0.0.1:8787/codex/v1",
+          "ownership": "tracked",
+          "provider_present": true,
+          "table_present": true,
+          "provider": "switcher",
+          "provider_known": true,
+          "base_url": "http://127.0.0.1:8787/codex/v1"
+        }
+      }
+    ],
+    "scope": "inspected_user_file"
+  },
+  "pending undo": {
+    "condition": "pending",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "pending",
+    "pending_operation": "restore",
+    "provider_present": true,
+    "table_present": true,
+    "provider": "switcher",
+    "provider_known": true,
+    "base_url": "http://127.0.0.1:8787/codex/v1",
+    "offers": [
+      {
+        "action": "restore",
+        "label": "Undo",
+        "route": "restore",
+        "command": "switcher setup codex --undo",
+        "file_changed": true,
+        "outcome": {
+          "condition": "missing",
+          "expected_url": "http://127.0.0.1:8787/codex/v1",
+          "ownership": "none",
+          "provider_known": true
+        }
+      }
+    ],
+    "scope": "inspected_user_file"
+  },
+  "provider line deleted": {
+    "condition": "not_selected",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "tracked",
+    "table_present": true,
+    "provider_known": true,
+    "base_url": "http://127.0.0.1:8787/codex/v1",
+    "offers": [
+      {
+        "action": "restore",
+        "label": "Undo",
+        "route": "restore",
+        "command": "switcher setup codex --undo",
+        "file_changed": true,
+        "outcome": {
+          "condition": "missing",
+          "expected_url": "http://127.0.0.1:8787/codex/v1",
+          "ownership": "none",
+          "provider_known": true
+        }
+      }
+    ],
+    "refusal": "cannot reselect without a top-level selection",
+    "scope": "inspected_user_file"
+  },
+  "ready": {
+    "condition": "ready",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "tracked",
+    "provider_present": true,
+    "table_present": true,
+    "provider": "switcher",
+    "provider_known": true,
+    "base_url": "http://127.0.0.1:8787/codex/v1",
+    "offers": [
+      {
+        "action": "restore",
+        "label": "Undo",
+        "route": "restore",
+        "command": "switcher setup codex --undo",
+        "file_changed": true,
+        "outcome": {
+          "condition": "other_provider",
+          "expected_url": "http://127.0.0.1:8787/codex/v1",
+          "ownership": "none",
+          "provider_present": true,
+          "provider": "openai",
+          "provider_known": true
+        }
+      }
+    ],
+    "scope": "inspected_user_file"
+  },
+  "stop without entry": {
+    "condition": "stop_once",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "pending",
+    "pending_operation": "install",
+    "provider_present": true,
+    "provider": "local",
+    "provider_known": true,
+    "offers": [
+      {
+        "action": "restore",
+        "label": "Clear interrupted change",
+        "route": "restore",
+        "command": "switcher setup codex --undo",
+        "file_changed": false,
+        "outcome": {
+          "condition": "other_provider",
+          "expected_url": "http://127.0.0.1:8787/codex/v1",
+          "ownership": "none",
+          "provider_present": true,
+          "provider": "local",
+          "provider_known": true
+        }
+      }
+    ],
+    "scope": "inspected_user_file"
+  },
+  "three quotes in a comment, set up": {
+    "condition": "triple_quotes",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "conflict",
+    "provider_present": true,
+    "table_present": true,
+    "provider": "switcher",
+    "provider_known": true,
+    "base_url": "http://127.0.0.1:8787/codex/v1",
+    "line": 2,
+    "offers": [],
+    "scope": "inspected_user_file"
+  },
+  "three quotes in a single-line string": {
+    "condition": "triple_quotes",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "conflict",
+    "provider_present": true,
+    "provider": "openai",
+    "provider_known": true,
+    "line": 2,
+    "offers": [],
+    "scope": "inspected_user_file"
+  },
+  "wrong port": {
+    "condition": "misconfigured",
+    "expected_url": "http://127.0.0.1:8787/codex/v1",
+    "ownership": "tracked",
+    "provider_present": true,
+    "table_present": true,
+    "provider": "switcher",
+    "provider_known": true,
+    "base_url": "http://127.0.0.1:9123/codex/v1",
+    "offers": [
+      {
+        "action": "update",
+        "label": "Update Codex config",
+        "route": "install",
+        "command": "switcher setup codex",
+        "file_changed": true,
+        "outcome": {
+          "condition": "ready",
+          "expected_url": "http://127.0.0.1:8787/codex/v1",
+          "ownership": "tracked",
+          "provider_present": true,
+          "table_present": true,
+          "provider": "switcher",
+          "provider_known": true,
+          "base_url": "http://127.0.0.1:8787/codex/v1"
+        }
+      },
+      {
+        "action": "restore",
+        "label": "Undo",
+        "route": "restore",
+        "command": "switcher setup codex --undo",
+        "file_changed": true,
+        "outcome": {
+          "condition": "missing",
+          "expected_url": "http://127.0.0.1:8787/codex/v1",
+          "ownership": "none",
+          "provider_known": true
+        }
+      }
+    ],
+    "scope": "inspected_user_file"
+  }
+}

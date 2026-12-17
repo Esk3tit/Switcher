@@ -2,6 +2,8 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -43,14 +45,68 @@ func Dir() string {
 	return dir
 }
 
-// CodexConfigPath returns the user's codex CLI configuration file.
-func CodexConfigPath() string {
-	if root := os.Getenv("CODEX_HOME"); root != "" {
-		return filepath.Join(root, "config.toml")
+// ResolveCodexConfigPath follows Codex's home rules: an explicit home must
+// exist, and the default one may not yet.
+func ResolveCodexConfigPath(getenv func(string) string) (string, error) {
+	if home := getenv("CODEX_HOME"); home != "" {
+		return CodexConfigIn(home)
 	}
-	home, err := os.UserHomeDir()
+	home := getenv("HOME")
+	if home == "" {
+		var err error
+		if home, err = os.UserHomeDir(); err != nil {
+			return "", err
+		}
+	}
+	root, suffix := filepath.Join(home, ".codex"), ""
+	if !filepath.IsAbs(root) {
+		return "", fmt.Errorf("Codex home %q is not absolute", root)
+	}
+	// Lstat distinguishes a missing suffix from a dangling link that
+	// EvalSymlinks must reject.
+	for {
+		_, err := os.Lstat(root)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) || root == filepath.Dir(root) {
+			return "", err
+		}
+		suffix = filepath.Join(filepath.Base(root), suffix)
+		root = filepath.Dir(root)
+	}
+	existing, err := CodexConfigIn(root)
 	if err != nil {
-		panic("switcher: cannot determine home directory: " + err.Error())
+		return "", err
 	}
-	return filepath.Join(home, ".codex", "config.toml")
+	return filepath.Join(filepath.Dir(existing), suffix, "config.toml"), nil
+}
+
+// CodexConfigIn is config.toml in an existing Codex home.
+func CodexConfigIn(home string) (string, error) {
+	if !filepath.IsAbs(home) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		cwd, err = filepath.EvalSymlinks(cwd)
+		if err != nil {
+			return "", err
+		}
+		// Not Join: link/.. is the link target's parent, so cleaning it
+		// first names another directory.
+		home = cwd + string(os.PathSeparator) + home
+	}
+	resolved, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve Codex home %q: %w", home, err)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("Codex home %q is not a directory", home)
+	}
+	return filepath.Join(resolved, "config.toml"), nil
 }

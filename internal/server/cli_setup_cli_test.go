@@ -19,8 +19,11 @@ import (
 func runCLI(t *testing.T, url string, args ...string) (int, string, string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	code := cli.Run(args, cli.Options{Port: 1, Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut,
+	code := cli.Run(args, cli.Options{Port: 8787, Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut,
 		Getenv: func(k string) string {
+			if k == "CODEX_HOME" {
+				return os.Getenv(k)
+			}
 			if k == "SWITCHER_URL" {
 				return url
 			}
@@ -33,7 +36,8 @@ func runCLI(t *testing.T, url string, args ...string) (int, string, string) {
 // recorded entry. Status offers only the undo; the skill follows what status
 // offers, so undo works and the reselect it does not offer is refused.
 func TestCLIFollowsWhatCodexStatusOffers(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "config.toml")
+	configPath := filepath.Join(codexTempDir(t), "config.toml")
+	t.Setenv("CODEX_HOME", filepath.Dir(configPath))
 	if err := os.WriteFile(configPath, []byte(`model = "gpt-5"`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +77,7 @@ func TestCLIFollowsWhatCodexStatusOffers(t *testing.T) {
 			config = c.Configuration
 		}
 	}
-	if config["condition"] != "not_selected" || config["install_action"] != nil || config["restore_action"] != "restore" {
+	if config["condition"] != "not_selected" || !hasAction(config, "restore") || len(config["offers"].([]any)) != 1 {
 		t.Fatalf("status without a provider line: %v", config)
 	}
 	if code, _, _ := runCLI(t, srv.URL, "setup", "codex", "--reselect", "--json"); code == 0 {
@@ -97,7 +101,8 @@ func TestCLIFollowsWhatCodexStatusOffers(t *testing.T) {
 // An update of Codex's entry stopped partway, and the user has since picked
 // another provider: setup says so and leaves it, then runs only when asked.
 func TestCLIDoesNotResumeASetupTheUserTookOut(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "config.toml")
+	configPath := filepath.Join(codexTempDir(t), "config.toml")
+	t.Setenv("CODEX_HOME", filepath.Dir(configPath))
 	if err := codexcfg.InstallAt(configPath, 8787); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +141,8 @@ func TestCLIDoesNotResumeASetupTheUserTookOut(t *testing.T) {
 // Three quote marks in a row are their own refusal, named with their
 // line; an unfinished multiline string is invalid TOML.
 func TestCLIReportsTripleQuotesOnTheirOwn(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "config.toml")
+	configPath := filepath.Join(codexTempDir(t), "config.toml")
+	t.Setenv("CODEX_HOME", filepath.Dir(configPath))
 	const instructions = "developer_instructions = \"\"\"\nBe brief.\n\"\"\"\n"
 	if err := os.WriteFile(configPath, []byte(instructions), 0o600); err != nil {
 		t.Fatal(err)

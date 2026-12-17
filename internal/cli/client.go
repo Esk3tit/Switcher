@@ -39,6 +39,7 @@ type apiError struct {
 	Status    int
 	Message   string
 	NeedsCode bool
+	Handback  json.RawMessage
 }
 
 func (e *apiError) Error() string { return e.Message }
@@ -106,10 +107,11 @@ func (cl *client) callWith(method, path string, body, out any, header http.Heade
 
 func answerError(status int, raw []byte) error {
 	var body struct {
-		Error        string `json:"error"`
-		Details      string `json:"details"`
-		AuthRequired bool   `json:"auth_required"`
-		NeedsCode    bool   `json:"needs_code"`
+		Handback     json.RawMessage `json:"handback"`
+		Error        string          `json:"error"`
+		Details      string          `json:"details"`
+		AuthRequired bool            `json:"auth_required"`
+		NeedsCode    bool            `json:"needs_code"`
 	}
 	msg := ""
 	needsCode := false
@@ -129,7 +131,7 @@ func answerError(status int, raw []byte) error {
 	if msg == "" {
 		msg = http.StatusText(status)
 	}
-	return &apiError{Status: status, Message: msg, NeedsCode: needsCode}
+	return &apiError{Status: status, Message: msg, NeedsCode: needsCode, Handback: body.Handback}
 }
 
 func loopback(host string) bool {

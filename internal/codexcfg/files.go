@@ -37,7 +37,7 @@ var (
 
 func checkSize(raw []byte) error {
 	if len(raw) > maxFileSize {
-		return fmt.Errorf("%w: file too large", ErrConfigConflict)
+		return fmt.Errorf("%w: file too large (4 MiB limit)", ErrConfigConflict)
 	}
 	return nil
 }
@@ -59,7 +59,7 @@ func canonicalSystemAlias(path string) string {
 }
 
 func openConfigFiles(path string, create, locked bool) (*configFiles, error) {
-	if !filepath.IsAbs(path) || filepath.Base(path) != "config.toml" {
+	if !filepath.IsAbs(path) || strings.Contains(path, "/../") || filepath.Base(path) != "config.toml" {
 		return nil, fmt.Errorf("%w: unsupported Codex config path", ErrConfigConflict)
 	}
 	path = canonicalSystemAlias(filepath.Clean(path))
@@ -137,7 +137,7 @@ func (f *configFiles) checkFile(fd int, private bool) error {
 }
 
 func (f *configFiles) read(name string, private bool) ([]byte, bool, error) {
-	fd, err := unix.Openat(f.dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	fd, err := unix.Openat(f.dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
 		return nil, false, nil
 	}
@@ -154,6 +154,12 @@ func (f *configFiles) read(name string, private bool) ([]byte, bool, error) {
 		return nil, false, fmt.Errorf("%w: config file unreadable", ErrConfigConflict)
 	}
 	return raw, true, checkSize(raw)
+}
+
+// holds reports that the file is still the expected one.
+func (f *configFiles) holds(name string, want expectedFile) bool {
+	raw, exists, err := f.read(name, name != f.base)
+	return err == nil && want == expectedFile{digest(raw), exists}
 }
 
 func (f *configFiles) temp(data []byte) (string, error) {
@@ -203,11 +209,8 @@ func (f *configFiles) replace(name string, data []byte, expected ...expectedFile
 			return err
 		}
 	}
-	if len(expected) > 0 {
-		current, present, err := f.read(name, name != f.base)
-		if err != nil || present != expected[0].exists || digest(current) != expected[0].digest {
-			return fmt.Errorf("%w: %s changed before rename", ErrConfigConflict, name)
-		}
+	if len(expected) > 0 && !f.holds(name, expected[0]) {
+		return fmt.Errorf("%w: %s changed before rename", ErrConfigConflict, name)
 	}
 	if err := unix.Renameat(f.dir, tmp, f.dir, name); err != nil {
 		return err
@@ -230,8 +233,7 @@ func (f *configFiles) remove(name string, expected ...expectedFile) error {
 		if err := codexFault("before_unlink"); err != nil {
 			return err
 		}
-		current, present, err := f.read(name, name != f.base)
-		if err != nil || !present || digest(current) != expected[0].digest {
+		if !f.holds(name, expected[0]) {
 			return fmt.Errorf("%w: %s changed before unlink", ErrConfigConflict, name)
 		}
 	}

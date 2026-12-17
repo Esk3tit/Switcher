@@ -51,8 +51,10 @@ type State struct {
 			} `json:"install"`
 		} `json:"host_update"`
 	} `json:"remote"`
-	HandedBack bool `json:"handed_back"`
-	Autostart  *struct {
+	HandedBack         bool `json:"handed_back"`
+	HandbackUnverified bool `json:"handback_unverified"`
+	HandbackDamaged    bool `json:"handback_damaged"`
+	Autostart          *struct {
 		Supported bool `json:"supported"`
 		Enabled   bool `json:"enabled"`
 	} `json:"autostart"`

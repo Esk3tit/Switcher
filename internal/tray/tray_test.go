@@ -89,6 +89,10 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	body, _ := io.ReadAll(r.Body)
 	f.calls = append(f.calls, strings.TrimSpace(r.Method+" "+r.URL.Path+" "+string(body)))
+	if reply := f.state["handbackReply"]; r.URL.Path == "/api/handback" && reply != nil {
+		json.NewEncoder(w).Encode(reply)
+		return
+	}
 	io.WriteString(w, `{}`)
 }
 
@@ -227,7 +231,7 @@ func TestMenuShowsAccountsUsageAndTheSwitches(t *testing.T) {
 			t.Errorf("menu lacks %q:\n%s", want, text)
 		}
 	}
-	if hb := find(items, "Hand back"); hb.Checked || hb.Action != "" || find(hb.Children, "Hand back now").Action != "hand-back:on" {
+	if hb := find(items, "Hand back"); hb.Checked || hb.Action != "" || find(hb.Children, "Removes Switcher's entry from Codex's config.toml") == nil || find(hb.Children, "Hand back now").Action != "hand-back:on" {
 		t.Fatalf("hand-back must ask first: %+v", hb)
 	}
 }
@@ -255,7 +259,7 @@ func TestMenuFollowsTheHostAndTheHandBack(t *testing.T) {
 	if use := find(items, "Use the accounts of Studio"); use == nil || use.Checked {
 		t.Fatalf("use-host while local: %+v", use)
 	}
-	if hb := find(items, "✓ Hand back"); hb == nil || hb.Action != "" || find(hb.Children, "Set up again now").Action != "hand-back:off" {
+	if hb := find(items, "✓ Hand back"); hb == nil || hb.Action != "" || find(hb.Children, "Reverses the changes recorded during hand-back") == nil || find(hb.Children, "Set up again now").Action != "hand-back:off" {
 		t.Fatalf("setting up again must ask first: %+v", hb)
 	}
 	if find(items, "Only this computer's Switcher changes; Studio's stays as it is") == nil {
@@ -709,5 +713,32 @@ func TestMoneyWindowsShowTheSpend(t *testing.T) {
 		if got := usageLine(tc.w, true, 0); got != tc.want {
 			t.Errorf("got %q, want %q", got, tc.want)
 		}
+	}
+}
+
+func TestTrayTurnsHandBackOffAndShowsTheNotice(t *testing.T) {
+	for _, tc := range []struct{ name, flag, notice string }{
+		{"damaged", "handback_damaged", "Codex was not reconnected."},
+		{"unverified", "handback_unverified", "Codex may still hold a login. Codex was not reconnected. Available command: switcher setup codex"},
+		{"signed out", "", "Codex is signed out: sign it in again or set it up with Switcher."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, ui, c, _ := newFixture(t)
+			f.set("handed_back", true)
+			if tc.flag != "" {
+				f.set(tc.flag, true)
+			}
+			c.Refresh(t.Context())
+			text := titles(find(ui.last(), "✓ Hand back").Children)
+			warned := strings.Contains(text, "may still hold") && strings.Contains(text, "Clear record")
+			if warned != (tc.flag != "") {
+				t.Errorf("wrong confirmation: %s", text)
+			}
+			f.set("handbackReply", map[string]string{"notice": tc.notice})
+			c.Click(t.Context(), "hand-back:off")
+			if !strings.Contains(titles(ui.last()), tc.notice) {
+				t.Error("lost the notice")
+			}
+		})
 	}
 }

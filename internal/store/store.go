@@ -192,9 +192,9 @@ func (s *Store) List() ([]Account, error) {
 	return result, nil
 }
 
-// validIDCharacter rejects path separators and anything unexpected so
+// ValidAccountID rejects path separators and anything unexpected so
 // account ids straight from any API cannot traverse the accounts dir.
-func validIDCharacter(id string) bool {
+func ValidAccountID(id string) bool {
 	if id == "" || len(id) > 64 {
 		return false
 	}
@@ -208,7 +208,7 @@ func validIDCharacter(id string) bool {
 
 // Get returns one account by ID.
 func (s *Store) Get(id string) (Account, error) {
-	if !validIDCharacter(id) {
+	if !ValidAccountID(id) {
 		return Account{}, fmt.Errorf("invalid account id %q", id)
 	}
 	var a Account

@@ -83,7 +83,11 @@ func Build(st State, status Status, now time.Time) []Item {
 			items = append(items, label("Paired with "+r.Host+", using this computer's accounts"))
 		}
 	}
-	if st.HandedBack {
+	if st.HandbackDamaged {
+		items = append(items, label("The hand-back record could not be read. Switcher uses no accounts."))
+	} else if st.HandbackUnverified {
+		items = append(items, label("Switcher could not verify the Codex changes. Accounts are stopped."))
+	} else if st.HandedBack {
 		items = append(items, label("Handed back: your tools use their providers directly"))
 	}
 	if status.Busy != "" {
@@ -148,13 +152,22 @@ func Build(st State, status Status, now time.Time) []Item {
 		only += "; " + r.Host + "'s stays as it is"
 	}
 	title := "Hand back to the providers on this computer"
-	if st.HandedBack {
+	if st.HandbackDamaged || st.HandbackUnverified {
+		explanation := "Clearing the unreadable record resumes accounts without reconnecting Codex"
+		if st.HandbackUnverified {
+			explanation = "Clearing the record resumes accounts. Switcher could not verify the Codex changes."
+		}
+		items = append(items, Item{Title: "✓ " + title, Children: []Item{
+			label(only), label(explanation),
+			label("Codex may still hold a Switcher account's login."), {Action: "hand-back:off", Title: "Clear record"},
+		}})
+	} else if st.HandedBack {
 		items = append(items, Item{Title: "✓ " + title, Tooltip: "Set Switcher up again on this computer",
-			Children: []Item{label(only), label("Your tools go through Switcher again"), {Action: "hand-back:off", Title: "Set up again now"}}})
+			Children: []Item{label(only), label("Reverses the changes recorded during hand-back"), {Action: "hand-back:off", Title: "Set up again now"}}})
 	} else {
 		items = append(items, Item{Title: title,
-			Tooltip:  "Undo Switcher's setup so this computer's tools talk to their providers directly, for example before removing Switcher",
-			Children: []Item{label(only), label("Your tools will use their providers directly"), {Action: "hand-back:on", Title: "Hand back now"}}})
+			Tooltip:  "Undo Switcher's setup on this computer, for example before removing Switcher",
+			Children: []Item{label(only), label("Removes Switcher's entry from Codex's config.toml"), {Action: "hand-back:on", Title: "Hand back now"}}})
 	}
 	if a := st.Autostart; a != nil && a.Supported {
 		items = append(items, Item{Action: "autostart", Title: "Start at login", Checkable: true, Checked: a.Enabled})

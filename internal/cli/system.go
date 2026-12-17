@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"switcher/internal/codexcfg"
+	"switcher/internal/config"
 )
 
 // Settings the command line may change. Network access and the dashboard
@@ -66,52 +72,160 @@ func runSettings(c *ctx, args []string) error {
 	return nil
 }
 
+const removalHelp = `Removal works locally without a server. To remove Switcher's entry from
+another profile: CODEX_HOME=/path/to/profile switcher uninstall
+For a recognized older entry without a record, use --legacy-remove with
+uninstall, or --remove-legacy with setup codex.`
+
+var errOldSwitcher = errors.New("Nothing was changed: the running Switcher does not support Codex profile and hand-back checks.")
+
+func guardedError(err error) error {
+	var api *apiError
+	if errors.As(err, &api) && api.Status == http.StatusNotFound {
+		return errOldSwitcher
+	}
+	return err
+}
+
+func offerText(offers []codexcfg.Offer) string {
+	var commands []string
+	for _, offer := range offers {
+		commands = append(commands, offer.Command+" ("+offer.Label+")")
+	}
+	if len(commands) == 0 {
+		return ""
+	}
+	return "offers: " + strings.Join(commands, ", ")
+}
+
+// A removal never contacts the server or reads its state. Only the profile
+// lock and the local planner determine what can be removed.
+func removeCodex(c *ctx, path string, legacy bool) error {
+	remove := codexcfg.Uninstall
+	if legacy {
+		remove = codexcfg.UninstallLegacy
+	}
+	err := remove(path)
+	status := codexcfg.Check(path, c.opt.Port)
+	status.Offers = slices.DeleteFunc(status.Offers, codexcfg.Offer.Connects)
+	answer := map[string]any{"config_path": path, "codex": status}
+	text := "Switcher's entry is gone."
+	if err != nil {
+		text = codexcfg.Describe(err)
+	}
+	text = strings.TrimSpace(text + " " + codexcfg.Selection(status.Outcome))
+	if !c.json {
+		text += "\nconfig.toml: " + path
+		if offers := offerText(status.Offers); offers != "" {
+			text += "\n" + offers
+		}
+	}
+	if err != nil {
+		c.errorData = answer
+		return errors.New(text)
+	}
+	c.result(answer, text)
+	return nil
+}
+
+func runInstall(c *ctx, args []string) error {
+	return setupCommand(c, "install", append([]string{"codex"}, args...))
+}
+
+func runUninstall(c *ctx, args []string) error {
+	return setupCommand(c, "uninstall", append([]string{"codex"}, args...))
+}
+
 func runSetup(c *ctx, args []string) error {
-	fs := c.flags("setup")
-	undo := fs.Bool("undo", false, "")
-	test := fs.Bool("test", false, "")
-	reselect := fs.Bool("reselect", false, "")
-	legacy := fs.Bool("remove-legacy", false, "")
+	return setupCommand(c, "setup", args)
+}
+
+func setupCommand(c *ctx, name string, args []string) error {
+	fs := c.flags(name)
+	var undo, test, reselect, legacy bool
+	if name == "uninstall" {
+		fs.BoolVar(&legacy, "legacy-remove", false, "")
+	} else {
+		fs.BoolVar(&reselect, "reselect", false, "")
+	}
+	if name == "setup" {
+		fs.BoolVar(&undo, "undo", false, "")
+		fs.BoolVar(&test, "test", false, "")
+		fs.BoolVar(&legacy, "remove-legacy", false, "")
+	}
 	pos, err := c.parse(fs, args, 0, 1)
 	if err != nil {
 		return err
 	}
+	if name == "uninstall" {
+		undo = !legacy
+	}
+	path, actions := "/api/cli-setup/codex/install", 0
+	for _, action := range []struct {
+		chosen bool
+		path   string
+	}{
+		{undo, "/api/cli-setup/codex/restore"},
+		{test, "/api/cli-setup/codex/test"},
+		// Another provider was picked in Codex's config since setup.
+		{reselect, "/api/cli-setup/codex/reselect"},
+		// An older Switcher's setup, left beside the current one.
+		{legacy, "/api/cli-setup/codex/remove-legacy"},
+	} {
+		if action.chosen {
+			path = action.path
+			actions++
+		}
+	}
+	if actions > 1 {
+		return usagef("choose just one of --undo, --test, --reselect and --remove-legacy")
+	}
+	if actions != 0 && len(pos) == 0 {
+		return usagef("Codex actions require setup codex")
+	}
+	if len(pos) == 1 && pos[0] != "codex" {
+		return usagef("only codex is configured by Switcher; Claude Code switches its own login with: switcher use <account>")
+	}
+	configPath, err := config.ResolveCodexConfigPath(c.opt.Getenv)
+	if err != nil {
+		return err
+	}
+	if legacy || undo {
+		// SWITCHER_URL is ignored here; only an explicit --url is checked.
+		remote := false
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "url" {
+				u, err := url.Parse(c.url)
+				remote = err != nil || !loopback(u.Hostname())
+			}
+		})
+		if remote {
+			return usagef("Codex removal is local and does not accept a remote --url")
+		}
+		return removeCodex(c, configPath, legacy)
+	}
+	profile := "?config_path=" + url.QueryEscape(configPath)
 	if len(pos) == 1 {
-		if pos[0] != "codex" {
-			return usagef("only codex is configured by Switcher; Claude Code switches its own login with: switcher use <account>")
+		if !test {
+			path += "/profile"
 		}
-		path := "/api/cli-setup/codex/install"
-		switch {
-		case *undo:
-			path = "/api/cli-setup/codex/restore"
-		case *test:
-			path = "/api/cli-setup/codex/test"
-		case *reselect:
-			// Codex is set up but another provider is selected in its
-			// config: select Switcher's again.
-			path = "/api/cli-setup/codex/reselect"
-		case *legacy:
-			// An older Switcher's Codex setup, left beside the current one.
-			path = "/api/cli-setup/codex/remove-legacy"
+		var answer json.RawMessage
+		if err := c.cl.call(http.MethodPost, path+profile, nil, &answer); err != nil {
+			return guardedError(err)
 		}
-		var answer map[string]any
-		if err := c.cl.call(http.MethodPost, path, nil, &answer); err != nil {
+		var result struct {
+			Codex   codexcfg.Status `json:"codex"`
+			Outcome string          `json:"outcome"`
+		}
+		if err := json.Unmarshal(answer, &result); err != nil {
 			return err
 		}
-		// What the file selects now, as Switcher read it back.
-		codex, _ := answer["codex"].(map[string]any)
-		provider, _ := codex["provider"].(string)
-		known, _ := codex["provider_known"].(bool)
-		url, _ := codex["base_url"].(string)
-		human := codexSelection(known, provider, url)
-		if *legacy || *undo {
-			human = strings.TrimSpace("Switcher's entry is gone. " + human)
-		} else if *test {
+		human := codexcfg.Selection(result.Codex.Outcome)
+		if test {
 			// One real request through Switcher's Codex route; the Codex CLI
 			// itself is not run.
-			outcome, _ := answer["outcome"].(string)
-			if outcome != "success" {
-				return fmt.Errorf("the Switcher route test did not succeed (%s)", strings.ReplaceAll(orDefault(outcome, "unknown"), "_", " "))
+			if result.Outcome != "success" {
+				return fmt.Errorf("the Switcher route test did not succeed (%s)", strings.ReplaceAll(orDefault(result.Outcome, "unknown"), "_", " "))
 			}
 			human = "A test request through Switcher's Codex route succeeded."
 		}
@@ -122,30 +236,23 @@ func runSetup(c *ctx, args []string) error {
 	// selects Switcher, what can be done about it, and whether the entry is
 	// an older Switcher's that has Codex ask for its own login (outdated).
 	var answer struct {
+		Guarded bool `json:"codex_guarded_edits"`
 		Clients []struct {
 			ID            string `json:"id"`
 			Name          string `json:"name"`
 			Stage         string `json:"stage"`
 			NextStep      string `json:"next_step,omitempty"`
 			Configuration struct {
-				Condition        string `json:"condition"`
-				Scope            string `json:"scope,omitempty"`
-				ExpectedURL      string `json:"expected_url,omitempty"`
-				Ownership        string `json:"ownership,omitempty"`
-				InstallAction    string `json:"install_action,omitempty"`
-				RestoreAction    string `json:"restore_action,omitempty"`
-				PendingOperation string `json:"pending_operation,omitempty"`
-				Outdated         bool   `json:"outdated,omitempty"`
-				Provider         string `json:"provider,omitempty"`
-				ProviderKnown    bool   `json:"provider_known,omitempty"`
-				BaseURL          string `json:"base_url,omitempty"`
-				Line             int    `json:"line,omitempty"`
-				HandedBack       bool   `json:"handed_back,omitempty"`
+				codexcfg.Status
+				Scope string `json:"scope,omitempty"`
 			} `json:"configuration"`
 		} `json:"clients"`
 	}
-	if err := c.cl.call(http.MethodGet, "/api/cli-setup", nil, &answer); err != nil {
-		return err
+	if err := c.cl.call(http.MethodGet, "/api/cli-setup"+profile, nil, &answer); err != nil {
+		return guardedError(err)
+	}
+	if !answer.Guarded {
+		return errOldSwitcher
 	}
 	if c.json {
 		c.emit(answer)
@@ -157,9 +264,8 @@ func runSetup(c *ctx, args []string) error {
 		if state == "" || state == "not_checked" {
 			state = client.Stage
 		}
+		var offers string
 		if client.ID == "codex" {
-			// Facts only. What can be done next is in the --json status
-			// (install_action, restore_action, pending_operation).
 			config := client.Configuration
 			var facts []string
 			if config.Outdated && state == "misconfigured" {
@@ -172,35 +278,22 @@ func runSetup(c *ctx, args []string) error {
 			if config.PendingOperation != "" {
 				facts = append(facts, "an interrupted "+map[string]string{"install": "setup", "update": "update", "reselect": "reselect", "restore": "undo"}[config.PendingOperation]+" is on record")
 			}
-			if selection := codexSelection(config.ProviderKnown, config.Provider, config.BaseURL); selection != "" {
+			if selection := codexcfg.Selection(config.Outcome); selection != "" {
 				facts = append(facts, strings.TrimSuffix(strings.TrimPrefix(selection, "Codex's config.toml "), "."))
 			}
 			if config.HandedBack {
 				facts = append(facts, "Switcher is handed back, so it does not point Codex at itself")
 			}
+			if config.Refusal != "" {
+				facts = append(facts, config.Refusal)
+			}
 			client.NextStep = strings.Join(facts, "; ")
+			offers = offerText(config.Offers)
 		}
-		rows = append(rows, []string{client.Name, strings.ReplaceAll(state, "_", " "), client.NextStep})
+		rows = append(rows, []string{client.Name, strings.ReplaceAll(state, "_", " "), client.NextStep, offers})
 	}
 	fmt.Fprintln(c.out, table(rows))
 	return nil
-}
-
-// codexSelection says which provider Codex's config.toml selects, as read
-// back from a file that parsed, with the address in the file; empty when
-// the file did not parse and the selection is unknown.
-func codexSelection(known bool, provider, url string) string {
-	switch {
-	case !known:
-		return ""
-	case provider == "switcher" && url != "":
-		return "Codex's config.toml selects Switcher (" + url + ")."
-	case provider == "switcher":
-		return "Codex's config.toml selects Switcher, with no [model_providers.switcher] table."
-	case provider == "":
-		return "Codex's config.toml has no model_provider line."
-	}
-	return fmt.Sprintf("Codex's config.toml selects %q.", provider)
 }
 
 func runStart(c *ctx, args []string) error {

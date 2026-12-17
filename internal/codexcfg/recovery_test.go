@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -349,6 +350,7 @@ func TestEveryRecordedStateRecovers(t *testing.T) {
 		}
 
 		run("undo", func(t *testing.T, path string) {
+			checkOffers(t, path, port)
 			undone(t, path, original)
 			got, exists := content(path)
 			if exists != (s.HadFile || s.Operation == "reselect") {
@@ -378,7 +380,7 @@ func TestEveryRecordedStateRecovers(t *testing.T) {
 			if err != nil || st.Condition == "pending" || hasRecord(path) != (st.Ownership == "tracked") {
 				t.Fatalf("recovery: %v %+v", err, st)
 			}
-			if after, exists := content(path); after != before || exists != existed || hasRecord(path) && Check(path, port) != was {
+			if after, exists := content(path); after != before || exists != existed || hasRecord(path) && !reflect.DeepEqual(Check(path, port), was) {
 				t.Fatalf("recovery: %q -> %q, %+v", before, after, Check(path, port))
 			}
 			undone(t, path, original)
@@ -386,6 +388,7 @@ func TestEveryRecordedStateRecovers(t *testing.T) {
 		for _, stage := range []string{"journal_prepared", "config_replaced"} {
 			run("undo stopped again at "+stage, func(t *testing.T, path string) {
 				stopAt(stage, func() error { return Uninstall(path) })
+				checkOffers(t, path, port)
 				undone(t, path, original)
 			})
 		}
@@ -400,6 +403,7 @@ func TestEveryRecordedStateRecovers(t *testing.T) {
 			added := change(original)
 			run(name+", undo", func(t *testing.T, path string) {
 				edit(t, path, change)
+				checkOffers(t, path, port)
 				undone(t, path, added)
 			})
 			run(name+", setup, undo", func(t *testing.T, path string) {
@@ -417,6 +421,7 @@ func TestEveryRecordedStateRecovers(t *testing.T) {
 		const mine = "model_provider = 'mine'\nkeep = 1\n"
 		run("user takes Switcher out", func(t *testing.T, path string) {
 			edit(t, path, func(string) string { return mine })
+			checkOffers(t, path, port)
 			err := setup(path)
 			if s.pending() {
 				if got, _ := content(path); !errors.Is(err, ErrEntryRemoved) || got != mine || hasRecord(path) {
@@ -457,6 +462,7 @@ func TestEveryRecordedStateRecovers(t *testing.T) {
 		})
 		run("user deletes the file, setup", func(t *testing.T, path string) {
 			_ = os.Remove(path)
+			checkOffers(t, path, port)
 			err := setup(path)
 			if s.pending() && !s.describes("", false) {
 				if _, exists := content(path); !errors.Is(err, ErrEntryRemoved) || exists || hasRecord(path) {
@@ -472,6 +478,7 @@ func TestEveryRecordedStateRecovers(t *testing.T) {
 			before, _ := content(path)
 			edit(t, path, func(string) string { return before + "\nx = [\n" })
 			broken, _ := content(path)
+			checkOffers(t, path, port)
 			for _, err := range []error{setup(path), Uninstall(path)} {
 				if !errors.Is(err, ErrInvalidConfig) || errors.Is(err, ErrConfigConflict) {
 					t.Fatalf("invalid file: %v", err)
@@ -487,6 +494,7 @@ func TestEveryRecordedStateRecovers(t *testing.T) {
 			run("user edits Switcher's entry", func(t *testing.T, path string) {
 				edit(t, path, func(f string) string { return strings.Replace(f, `name = "Switcher"`, `name = "Mine"`, 1) })
 				before, _ := content(path)
+				checkOffers(t, path, port)
 				for _, err := range []error{setup(path), Uninstall(path)} {
 					if !errors.Is(err, ErrConfigConflict) {
 						t.Fatalf("edited entry: %v", err)
@@ -504,6 +512,7 @@ func TestEveryRecordedStateRecovers(t *testing.T) {
 					return strings.Replace(f, providerLine, `model_provider = "third"`, 1)
 				})
 				picked, _ := content(path)
+				checkOffers(t, path, port)
 				stops := []func() error{func() error { return InstallAt(path, port) }}
 				if s.pending() {
 					stops = []func() error{func() error { return setup(path) }, stops[0]}
@@ -532,13 +541,14 @@ func TestEveryRecordedStateRecovers(t *testing.T) {
 				before, _ := content(path)
 				was := Check(path, port)
 				edit(t, path, func(f string) string { return strings.Replace(f, providerLine, providerLine+" # mine", 1) })
+				checkOffers(t, path, port)
 				for _, err := range []error{Uninstall(path), setup(path)} {
 					if !errors.Is(err, ErrConfigConflict) {
 						t.Fatalf("commented selection: %v", err)
 					}
 				}
 				edit(t, path, func(string) string { return before })
-				if now := Check(path, port); now != was {
+				if now := Check(path, port); !reflect.DeepEqual(now, was) {
 					t.Fatalf("a failed undo or setup forgot what was interrupted: %+v, was %+v", now, was)
 				}
 				undone(t, path, original)
@@ -568,6 +578,7 @@ func TestEveryRecordedStateRecovers(t *testing.T) {
 				run(name, func(t *testing.T, path string) {
 					edit(t, path, change)
 					before, _ := content(path)
+					checkOffers(t, path, port)
 					for _, err := range []error{Uninstall(path), setup(path)} {
 						if !errors.Is(err, ErrConfigConflict) {
 							t.Fatalf("flipped setting: %v", err)
@@ -639,7 +650,7 @@ func TestUndoNeverJoinsLines(t *testing.T) {
 
 func TestLegacyRemovalKeepsACommentBelowTheEntry(t *testing.T) {
 	path := writeFile(t, providerLine+"\n\n"+block+"# my note\n")
-	if st := Check(path, 8787); st.RestoreAction != "remove_legacy" {
+	if st := Check(path, 8787); !offered(st, "remove_legacy") {
 		t.Fatalf("%+v", st)
 	}
 	if err := UninstallLegacy(path); err != nil {
@@ -840,7 +851,7 @@ func TestStatusAfterAnInterruptedSetupIsWhatTheFileHolds(t *testing.T) {
 			t.Fatal("setup did not stop")
 		}
 		edit(t, path, func(f string) string { return strings.Replace(f, `name = "Switcher"`, `name = "Mine"`, 1) })
-		if st := Check(path, 8787); st.Condition != "conflict" || st.PendingOperation != "install" || st.InstallAction != "" {
+		if st := Check(path, 8787); st.Condition != "conflict" || st.PendingOperation != "install" || hasConnectOffer(st) {
 			t.Fatalf("%q: edited lines during a pending setup: %+v", original, st)
 		}
 		edit(t, path, func(string) string { return original })
@@ -886,7 +897,7 @@ func TestTripleQuotesAreTheirOwnRefusal(t *testing.T) {
 					t.Fatalf("%q: %v", tc.config, err)
 				}
 			}
-			if st := Check(path, 8787); st.Condition != "triple_quotes" || st.Line != tc.line || st.InstallAction != "" {
+			if st := Check(path, 8787); st.Condition != "triple_quotes" || st.Line != tc.line || hasConnectOffer(st) {
 				t.Fatalf("%q: %+v", tc.config, st)
 			}
 			if got := read(t, path); got != tc.config {

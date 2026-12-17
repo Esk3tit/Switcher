@@ -192,16 +192,17 @@ func TestTheSkillKeepsTheUsersCodexChoice(t *testing.T) {
 		"Repair it only when `condition` is `misconfigured` (Codex selects Switcher's entry)",
 		"With `condition` `not_selected` or `other_provider` the user chose another provider in Codex's config",
 		"`switcher setup codex` would take the choice over",
-		"`restore` (an undo) with `switcher setup codex --undo --json`",
-		"`reselect` with `switcher setup codex --reselect --json`",
+		"`restore` means `switcher setup codex --undo --json`",
+		"`reselect` means `switcher setup codex --reselect --json`",
 		"run only what the status offers, never an action it does not list",
-		"It cannot be taken back to the older entry: a later `switcher setup codex --undo --json` removes Switcher's entry and gives Codex back the provider it had before Switcher was first set up.",
-		"`install_action: \"reselect\"` is `switcher setup codex --reselect --json`",
-		"`restore_action: \"restore\"` is `switcher setup codex --undo --json`",
+		"Only `configuration.offers` lists available edits",
+		"Do not repeat the command",
 		"connect Codex to Switcher again (`switcher setup codex`, `--reselect`) only when the user explicitly asks for that",
 		"When the user has changed the file, run `switcher setup --json` and run only what it then offers.",
 		"`condition: \"triple_quotes\"` (error \"three quote marks in a row on line N\", the line in `line`) is not an edit of Switcher's lines",
-		"They never name a next step; the next step comes only from `switcher setup --json`",
+		"They never name a next step. The next step comes only from the returned offers",
+		"An unavailable `switcher setup` does not block removal",
+		"Success and refusal give `config_path` and `codex` with only non-connecting `offers`",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the skill lacks %q", want)

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -32,10 +33,11 @@ import (
 
 // Codex is Switcher's Codex setup, codexcfg in production.
 type Codex interface {
+	Profile() (string, error)
 	Check() codexcfg.Status
 	// Recover is Check once an interrupted change is over, for undoing the
 	// setup next. Only the record of an entry that is gone changes.
-	Recover() (codexcfg.Status, error)
+	Recover() (codexcfg.Outcome, error)
 	Install() error
 	Uninstall() error
 	UninstallLegacy() error
@@ -97,27 +99,31 @@ type Deps struct {
 
 // Step is the outcome for one tool, for the UI.
 type Step struct {
-	Tool    string `json:"tool"`
-	Outcome string `json:"outcome"` // done, unchanged, skipped, failed
-	Message string `json:"message"`
+	Tool    string           `json:"tool"`
+	Outcome string           `json:"outcome"` // done, unchanged, skipped, failed, warning
+	Message string           `json:"message"`
+	Offers  []codexcfg.Offer `json:"offers,omitempty"`
 }
 
 // Status is what the UIs show.
 type Status struct {
 	HandedBack bool      `json:"handed_back"`
 	Since      time.Time `json:"since,omitempty"`
-	// Incomplete marks a hand-back that stopped halfway, for example when
-	// Switcher quit during it. Handing back again finishes it.
+	CodexPath  string    `json:"codex_path,omitempty"`
+	Damaged    bool      `json:"damaged,omitempty"`
+	Unverified bool      `json:"unverified,omitempty"`
+	// Handing back again finishes an incomplete transition.
 	Incomplete bool   `json:"incomplete,omitempty"`
+	AlreadyOff bool   `json:"already_off,omitempty"`
 	Steps      []Step `json:"steps"`
 }
 
 // record is handback.json: what was undone, so it can be redone.
 type record struct {
-	Phase string    `json:"phase"` // handing_back, handed_back
-	Since time.Time `json:"since"`
-	// CodexConfig is "tracked" or "legacy" when Switcher's Codex provider
-	// entry was removed.
+	Phase     string    `json:"phase"` // handing_back, handed_back
+	Since     time.Time `json:"since"`
+	CodexPath string    `json:"codex_path,omitempty"`
+	// CodexConfig is "tracked" or "legacy" for an entry to reconnect.
 	CodexConfig string `json:"codex_config,omitempty"`
 	// CodexLogin is the Switcher account written as Codex's login, and the
 	// digest of the auth.json written for it.
@@ -129,19 +135,22 @@ type record struct {
 }
 
 // ErrBusy is returned while another hand-back or setup runs.
-var ErrBusy = errors.New("Switcher is already handing back or setting up; try again in a moment")
+var ErrBusy = errors.New("Switcher is busy")
 
 // errLoginKept: asked for a login, Claude Code turned out to have one.
 var errLoginKept = errors.New("Claude Code keeps its login")
 
 // Manager owns the hand-back state.
 type Manager struct {
-	path string
-	deps Deps
-	busy sync.Mutex
-	mu   sync.Mutex
-	rec  *record
-	last []Step
+	path     string
+	deps     Deps
+	mu       sync.Mutex
+	changing bool
+	active   int // checks and edits that started before the transition
+	drained  chan struct{}
+	rec      *record
+	last     []Step
+	lastPath string
 }
 
 // New loads handback.json in dir. A Switcher that was handed back, or
@@ -151,10 +160,7 @@ func New(dir string, deps Deps) *Manager {
 		deps.Now = time.Now
 	}
 	m := &Manager{path: filepath.Join(dir, "handback.json"), deps: deps}
-	var rec record
-	if raw, err := os.ReadFile(m.path); err == nil && json.Unmarshal(raw, &rec) == nil && rec.Phase != "" {
-		m.rec = &rec
-	}
+	m.rec = loadRecord(m.path)
 	m.apply(m.rec != nil)
 	return m
 }
@@ -168,35 +174,88 @@ func (m *Manager) apply(on bool) {
 	}
 }
 
+// WithStableSetup serializes external config checks and edits with both
+// hand-back transitions. The manager's own reversal runs inside a transition.
+func (m *Manager) WithStableSetup(fn func()) bool {
+	m.mu.Lock()
+	if m.changing {
+		m.mu.Unlock()
+		return false
+	}
+	m.active++
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.active--
+		if m.active == 0 && m.drained != nil {
+			close(m.drained)
+			m.drained = nil
+		}
+		m.mu.Unlock()
+	}()
+	fn()
+	return true
+}
+
+// Stop admitting new checks and edits before waiting for current ones.
+// A second transition still gets ErrBusy immediately.
+func (m *Manager) beginTransition(ctx context.Context) error {
+	m.mu.Lock()
+	if m.changing {
+		m.mu.Unlock()
+		return fmt.Errorf("%w handing back or setting up", ErrBusy)
+	}
+	m.changing = true
+	if m.active == 0 {
+		m.mu.Unlock()
+		return nil
+	}
+	drained := make(chan struct{})
+	m.drained = drained
+	m.mu.Unlock()
+
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	select {
+	case <-drained:
+		return nil
+	case <-wait.Done():
+		m.endTransition()
+		return fmt.Errorf("%w: Codex setup did not finish in time (%w)", ErrBusy, wait.Err())
+	}
+}
+
+func (m *Manager) endTransition() {
+	m.mu.Lock()
+	m.changing = false
+	m.drained = nil
+	m.mu.Unlock()
+}
+
 // Settle keeps a handed-back Switcher off sharing and its paired host.
 // Older releases let either be turned back on while handed back, which left
 // the menu saying both at once; each is turned off again and recorded, so
 // setting up again turns it back on.
 func (m *Manager) Settle() error {
-	if !m.busy.TryLock() {
-		return ErrBusy
+	if err := m.beginTransition(context.Background()); err != nil {
+		return err
 	}
-	defer m.busy.Unlock()
-	m.mu.Lock()
-	cur := m.rec
-	m.mu.Unlock()
+	defer m.endTransition()
+	cur := m.current()
 	if cur == nil || cur.Phase != "handed_back" {
 		return nil
 	}
 	rec := *cur
-	var toggles []Toggle
+	var on []toggle
 	var steps []Step
-	if s := m.deps.Sharing; s != nil && s.On() {
-		rec.Sharing = true
-		toggles = append(toggles, s)
-		steps = append(steps, Step{Tool: "sharing", Outcome: "done", Message: "Sharing was on while handed back; it is off again until Switcher is set up again."})
+	for _, s := range m.toggles(&rec) {
+		if s.On() {
+			*s.recorded = true
+			on = append(on, s)
+			steps = append(steps, Step{Tool: s.tool, Outcome: "done", Message: s.settled})
+		}
 	}
-	if h := m.deps.UseHost; h != nil && h.On() {
-		rec.UseHost = true
-		toggles = append(toggles, h)
-		steps = append(steps, Step{Tool: "host", Outcome: "done", Message: "The paired host was in use while handed back; it is not used again until Switcher is set up again."})
-	}
-	if len(toggles) == 0 {
+	if len(on) == 0 {
 		return nil
 	}
 	// Recorded first: a Switcher that stops halfway still turns them back
@@ -209,37 +268,64 @@ func (m *Manager) Settle() error {
 	m.last = append(m.last, steps...)
 	m.mu.Unlock()
 	var errs []error
-	for _, t := range toggles {
-		errs = append(errs, t.Set(false))
+	for _, s := range on {
+		errs = append(errs, s.Set(false))
 	}
 	return errors.Join(errs...)
 }
 
-// HandedBack reports whether the tools are handed back, fully or halfway.
-func (m *Manager) HandedBack() bool {
+// toggle is a Toggle with its place in the record and what its steps say.
+type toggle struct {
+	Toggle
+	tool          string
+	recorded      *bool
+	done, settled string
+}
+
+func (t toggle) turnOn() error { return t.Set(true) }
+
+// toggles are the ones present, in the order hand-back turns them off.
+func (m *Manager) toggles(rec *record) []toggle {
+	return slices.DeleteFunc([]toggle{
+		{m.deps.Sharing, "sharing", &rec.Sharing,
+			"Sharing is off. Switchers that used this one can work without it.",
+			"Sharing was on while handed back; it is off again until Switcher is set up again."},
+		{m.deps.UseHost, "host", &rec.UseHost,
+			"This Switcher no longer uses its paired host; the pairing stays.",
+			"The paired host was in use while handed back; it is not used again until Switcher is set up again."},
+	}, func(t toggle) bool { return t.Toggle == nil })
+}
+
+func (m *Manager) current() *record {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.rec != nil
+	return m.rec
 }
+
+func (m *Manager) setRecord(rec *record) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rec = rec
+}
+
+// HandedBack reports whether the tools are handed back, fully or halfway.
+func (m *Manager) HandedBack() bool { return m.current() != nil }
 
 // Status reports the state and the last action's steps.
 func (m *Manager) Status() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s := Status{Steps: append([]Step{}, m.last...)}
+	s := Status{Steps: append([]Step{}, m.last...), CodexPath: m.lastPath}
 	if m.rec != nil {
-		s.HandedBack, s.Since, s.Incomplete = true, m.rec.Since, m.rec.Phase != "handed_back"
+		s.HandedBack, s.Since, s.Incomplete = true, m.rec.Since, m.rec.Phase == "handing_back"
+		s.Damaged = m.rec.Phase == "damaged"
+		s.Unverified = !m.rec.codexProven()
+		s.CodexPath = m.rec.CodexPath
 	}
 	return s
 }
 
 func (m *Manager) save(rec *record) error {
-	if rec == nil {
-		if err := os.Remove(m.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
-	}
 	raw, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return err
@@ -254,284 +340,419 @@ func (m *Manager) save(rec *record) error {
 	return os.Rename(tmp, m.path)
 }
 
-// HandBack undoes Switcher's setup of every tool and stops using its
-// accounts. When a step fails, the steps before it are put back and nothing
-// is handed back; the error says which tool needs attention.
-//
-// Each change is recorded in handback.json before it is made, so a Switcher
-// that stops halfway restarts off its accounts and knows what to redo. One
-// that stopped halfway is finished by setting up again what it undid and
-// handing back afresh: the tools' logins need Switcher's accounts, which it
-// stays off after such a restart.
-func (m *Manager) HandBack(ctx context.Context) (Status, error) {
-	if !m.busy.TryLock() {
-		return m.Status(), ErrBusy
-	}
-	defer m.busy.Unlock()
-	m.mu.Lock()
-	prev := m.rec
-	m.mu.Unlock()
-	if prev != nil && prev.Phase == "handed_back" {
-		return m.Status(), nil
-	}
-	rec := record{Phase: "handing_back", Since: m.deps.Now().UTC()}
-	var steps []Step
-	carried := false // tools still handed back from the earlier attempt
-	if prev != nil {
-		failed, err := m.setUp(ctx)
-		if err != nil {
-			return m.Status(), fmt.Errorf("could not finish the earlier hand-back: %w", err)
-		}
-		// A tool that could not be set up again is still handed back: it
-		// stays on record, so setting up again later redoes it.
-		for _, s := range m.Status().Steps {
-			if s.Outcome == "failed" {
-				steps = append(steps, s)
-			}
-		}
-		carried = len(failed) > 0
-		for _, tool := range failed {
-			switch tool {
-			case "host":
-				rec.UseHost = true
-			case "sharing":
-				rec.Sharing = true
-			case "claude-desktop":
-				rec.Desktop = true
-			case "codex":
-				rec.CodexConfig = prev.CodexConfig
-			}
-		}
-	}
+const loginWarning = "Codex may still hold a Switcher account's login. If that login came from Switcher, quit Codex and delete auth.json in that Codex folder. Avoid codex logout and codex login to clear it. Both attempt to revoke the login and may require signing in to Switcher again. If Codex already refreshed it, sign in to that Switcher account again either way."
 
-	note := func(tool, outcome, message string) { steps = append(steps, Step{tool, outcome, message}) }
-	var undo []func() error
-	fail := func(tool string, err error) (Status, error) {
-		note(tool, "failed", err.Error())
-		var undoErr error
-		for i := len(undo) - 1; i >= 0; i-- {
-			if e := undo[i](); e != nil && undoErr == nil {
-				undoErr = e
-			}
+// The server keeps its resolved path until it restarts. Check ancestors
+// too, since Lstat of just the leaf would follow a replaced parent.
+func checkProfileDirectory(dir string) error {
+	var missing error
+	for {
+		info, err := os.Lstat(dir)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			missing = err // Still check for a symlink above the missing component.
+		case err != nil:
+			return err
+		case !info.IsDir():
+			return fmt.Errorf("%q is not a plain directory", dir)
 		}
-		if undoErr != nil || carried {
-			// What could not be put back stays on record, with Switcher off
-			// its accounts, so setting up again redoes it.
-			m.apply(true)
-			rec.Phase = "handing_back"
-			_ = m.save(&rec)
-			kept := rec
-			m.mu.Lock()
-			m.rec, m.last = &kept, steps
-			m.mu.Unlock()
-			why := "an earlier attempt left tools to set up again"
-			if undoErr != nil {
-				why = fmt.Sprintf("putting the earlier steps back also failed (%v)", undoErr)
-			}
-			return m.Status(), fmt.Errorf("%s: %w; %s, so Switcher stays handed back: set it up again to finish", tool, err, why)
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return missing
 		}
-		_ = m.save(nil)
-		m.mu.Lock()
-		m.last = steps
-		m.mu.Unlock()
-		return m.Status(), &notHandedBack{tool: tool, err: err}
+		dir = parent
 	}
-	checkpoint := func() error {
-		if err := m.save(&rec); err != nil {
-			return fmt.Errorf("could not save the hand-back: %w", err)
+}
+
+func (m *Manager) profile() (string, error) {
+	if m.deps.Codex == nil {
+		return "", codexcfg.ErrNoProfile
+	}
+	return m.deps.Codex.Profile()
+}
+
+// bindProfile ties the transition to the profile this Switcher manages, or
+// sets why Codex is skipped. It never resolves the recorded path again: a
+// replacement link could redirect both sides to a different profile.
+func (t *transition) bindProfile() error {
+	recorded := t.rec.CodexPath
+	current, err := t.profile()
+	if err != nil {
+		if recorded != "" {
+			return fmt.Errorf("Switcher stays handed back. The record names %q. Codex was not checked: %w", recorded, err)
 		}
+		t.skip = "Codex was not checked: " + err.Error()
 		return nil
 	}
-	if err := checkpoint(); err != nil {
-		return fail("switcher", err)
+	if recorded != "" && current != recorded {
+		return fmt.Errorf("Switcher stays handed back. The record names %q and this Switcher manages %q.", recorded, current)
+	}
+	err = checkProfileDirectory(filepath.Dir(current))
+	switch {
+	case err != nil && !errors.Is(err, os.ErrNotExist):
+		return fmt.Errorf("Could not check the Codex profile %q: %w", current, err)
+	case err != nil && t.rec.hasCodexClaim():
+		t.skip = "The recorded Codex directory is gone. Codex was skipped. " + loginWarning
+	default:
+		t.rec.CodexPath = current
+	}
+	return nil
+}
+
+// The record's removal is the durable decision to resume. Neither a
+// reversal nor a rollback may reconnect Codex before it succeeds.
+func (m *Manager) resume() error {
+	if err := os.Remove(m.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("could not clear the hand-back record: %w", err)
+	}
+	m.setRecord(nil)
+	m.apply(false)
+	return nil
+}
+
+// transition is one HandBack or SetUp under way. Setting up and rolling back
+// share an order: reclaim the login, resume, and reconnect Codex last.
+type transition struct {
+	*Manager
+	rec   record
+	skip  string // why Codex is left alone; "" when it is not
+	steps []Step
+	undo  []func() error // turns tools on again; a rollback runs the last first
+}
+
+func (t *transition) note(tool, outcome, message string) {
+	t.steps = append(t.steps, Step{Tool: tool, Outcome: outcome, Message: message})
+}
+
+func (t *transition) checkpoint() error {
+	if err := t.save(&t.rec); err != nil {
+		return fmt.Errorf("could not save the hand-back: %w", err)
+	}
+	return nil
+}
+
+func (t *transition) finish() Status {
+	t.mu.Lock()
+	t.lastPath, t.last = t.rec.CodexPath, t.steps
+	t.mu.Unlock()
+	return t.Status()
+}
+
+// reconnect points Codex at Switcher again if it was before. Its step
+// replaces the one a rolled-back removal left.
+func (t *transition) reconnect() error {
+	if t.skip != "" || t.rec.CodexConfig == "" {
+		return nil
+	}
+	if t.rec.CodexPath == "" {
+		t.reportLegacyEntry()
+		return nil
+	}
+	err := t.deps.Codex.Install()
+	status := t.deps.Codex.Check()
+	step := Step{Tool: "codex", Outcome: "done", Message: codexcfg.Selection(status.Outcome)}
+	if err != nil {
+		err = errors.New("Codex was not reconnected. " + codexcfg.Explain(err, status.Outcome))
+		step = Step{Tool: "codex", Outcome: "failed", Message: err.Error(), Offers: status.Offers}
+	}
+	if i := slices.IndexFunc(t.steps, func(s Step) bool { return s.Tool == "codex" && s.Outcome != "failed" }); i >= 0 {
+		t.steps[i] = step
+	} else {
+		t.steps = append(t.steps, step)
+	}
+	return err
+}
+
+// turnOff records a tool before turning it off. One that an earlier attempt
+// recorded is already queued for a rollback. A failure names its step.
+func (t *transition) turnOff(tool string, recorded *bool, off, on func() error, done string) (string, error) {
+	carried := *recorded
+	*recorded = true
+	if err := t.checkpoint(); err != nil {
+		return "switcher", err
+	}
+	if err := off(); err != nil {
+		return tool, err
+	}
+	if !carried {
+		t.undo = append(t.undo, on)
+	}
+	t.note(tool, "done", done)
+	return "", nil
+}
+
+// A missing profile is not evidence that its login is gone. Only an
+// explicit off can skip a missing recorded directory.
+func (t *transition) requireClaimedProfile() error {
+	if !t.rec.hasCodexClaim() {
+		return nil
+	}
+	if err := checkProfileDirectory(filepath.Dir(t.rec.CodexPath)); err != nil {
+		t.note("codex", "warning", loginWarning)
+		return fmt.Errorf("%w. %s", err, loginWarning)
+	}
+	return nil
+}
+
+// rollback puts back what a failed hand-back changed. Anything that cannot
+// be put back keeps Switcher handed back, on record.
+func (t *transition) rollback(tool string, cause error) (Status, error) {
+	t.apply(true)
+	failed := len(t.steps)
+	t.note(tool, "failed", cause.Error())
+	err := t.reclaim()
+	if err == nil {
+		for _, on := range slices.Backward(t.undo) {
+			err = errors.Join(err, on())
+		}
+	}
+	if err == nil {
+		err = t.requireClaimedProfile()
+	}
+	if err == nil {
+		err = t.resume()
+	}
+	if err != nil {
+		t.rec.Phase = "handing_back"
+		err = errors.Join(err, t.save(&t.rec))
+		t.setRecord(&t.rec)
+		return t.finish(), fmt.Errorf("%s: %w; rollback failed (%v), so Switcher stays handed back", tool, cause, err)
+	}
+	err = t.reconnect()
+	if failure, ok := cause.(*codexError); ok && t.rec.CodexConfig != "" {
+		// A failed uninstall can already have changed the provider. Report
+		// the selection after rollback in both the error and the failed step.
+		cause = &codexError{failure.err, t.deps.Codex.Check().Outcome}
+		t.steps[failed].Message = cause.Error()
+	}
+	if err != nil {
+		return t.finish(), fmt.Errorf("%s: %w. Hand-back is off. %v", tool, cause, err)
+	}
+	return t.finish(), &notHandedBack{tool: tool, err: cause}
+}
+
+// HandBack checkpoints each change before making it. A retry continues
+// the incomplete record without first reconnecting any of the tools.
+func (m *Manager) HandBack(ctx context.Context) (Status, error) {
+	if err := m.beginTransition(ctx); err != nil {
+		return m.Status(), err
+	}
+	defer m.endTransition()
+	t := &transition{Manager: m, rec: record{Phase: "handing_back", Since: m.deps.Now().UTC()}}
+	if prev := m.current(); prev != nil {
+		t.rec = *prev
+		switch {
+		case prev.Phase == "damaged":
+			return m.Status(), errors.New("The hand-back record could not be read. Switcher stays handed back.")
+		case !prev.codexProven():
+			return m.Status(), errors.New("Switcher could not verify the recorded Codex changes. Switcher stays handed back. hand-back off clears the record.")
+		case prev.Phase == "handed_back":
+			return m.Status(), t.confirmLogin()
+		case !prev.hasCodexClaim():
+			t.rec.CodexPath = "" // only a Codex claim ties a retry to the recorded profile
+		}
+	}
+	if err := t.bindProfile(); err != nil {
+		return m.Status(), err
+	}
+	if t.skip != "" && t.rec.hasCodexClaim() {
+		return m.Status(), errors.New("The recorded Codex directory is missing. Switcher stays handed back. hand-back off clears the record.")
+	}
+	if err := t.reclaim(); err != nil {
+		return m.Status(), fmt.Errorf("Could not take back the Codex login: %w. Switcher stays handed back. Use switcher hand-back off to reverse hand-back.", err)
+	}
+	if err := t.checkpoint(); err != nil {
+		return m.Status(), err
+	}
+	// What an earlier attempt turned off goes on again only if this one
+	// rolls back.
+	desktop, toggles := m.deps.Desktop, m.toggles(&t.rec)
+	connectDesktop := func() error { return desktop.Configure(context.Background()) }
+	if t.rec.Desktop && desktop != nil {
+		t.undo = append(t.undo, connectDesktop)
+	}
+	for _, s := range toggles {
+		if *s.recorded {
+			t.undo = append(t.undo, s.turnOn)
+		}
 	}
 
-	// Logins first: they need Switcher's accounts, which it stops using as
-	// soon as the tools have logins of their own.
-	if c := m.deps.ClaudeCode; c != nil {
-		loggedIn, available := c.LoggedIn()
-		switch {
-		case !available:
-			note("claude-code", "skipped", "Switcher has not managed Claude Code's login here; Claude Code keeps whatever login it has.")
-		case loggedIn:
-			note("claude-code", "unchanged", "Claude Code keeps its current login and refreshes it itself from now on.")
-		default:
-			email, err := c.UseSelected(ctx)
-			switch {
-			case errors.Is(err, errLoginKept):
-				note("claude-code", "unchanged", "Claude Code keeps its current login and refreshes it itself from now on.")
-			case err != nil:
-				return fail("claude-code", fmt.Errorf("could not give Claude Code a login: %w", err))
-			case email == "":
-				note("claude-code", "skipped", "Claude Code has no login and no Claude account is selected in Switcher; run /login in Claude Code.")
-			default:
-				note("claude-code", "done", "Claude Code is now logged in as "+email+" and refreshes that login itself.")
-			}
-		}
+	// Logins first: they need Switcher's accounts, also on a retry. It stops
+	// using them as soon as the tools have logins of their own.
+	m.apply(false)
+	if err := t.handBackClaudeCode(ctx); err != nil {
+		return t.rollback("claude-code", err)
 	}
-	if c := m.deps.Codex; c != nil {
-		if err := m.handBackCodex(ctx, &rec, checkpoint, note, &undo); err != nil {
-			return fail("codex", err)
-		}
+	if t.skip != "" {
+		t.note("codex", "skipped", t.skip)
+	} else if err := t.handBackCodex(ctx); err != nil {
+		return t.rollback("codex", err)
 	}
 	m.apply(true)
-	undo = append(undo, func() error { m.apply(false); return nil })
 
-	if d := m.deps.Desktop; d != nil {
-		setup := d.SetupStatus()
+	if desktop != nil {
+		setup := desktop.SetupStatus()
 		switch {
 		case setup.Configured || setup.Condition == "pending":
 			// A restore that stopped halfway leaves Desktop's own setup
 			// pending; restoring again finishes it.
-			rec.Desktop = true
-			if err := checkpoint(); err != nil {
-				return fail("switcher", err)
+			if step, err := t.turnOff("claude-desktop", &t.rec.Desktop, func() error { return desktop.Restore(ctx) }, connectDesktop,
+				"Claude Desktop's settings are restored. Until you restart Desktop it keeps running through Switcher, on its own login."); err != nil {
+				return t.rollback(step, err)
 			}
-			if err := d.Restore(ctx); err != nil {
-				return fail("claude-desktop", err)
-			}
-			undo = append(undo, func() error { return d.Configure(context.Background()) })
-			note("claude-desktop", "done", "Claude Desktop's settings are restored. Until you restart Desktop it keeps running through Switcher, on its own login.")
 		case setup.Condition == "unavailable":
-			note("claude-desktop", "skipped", "Claude Desktop routing is unavailable here.")
+			t.note("claude-desktop", "skipped", "Claude Desktop routing is unavailable here.")
 		default:
-			note("claude-desktop", "unchanged", "Claude Desktop was not routed through Switcher.")
+			t.note("claude-desktop", "unchanged", "Claude Desktop was not routed through Switcher.")
 		}
 	}
-	if s := m.deps.Sharing; s != nil && s.On() {
-		rec.Sharing = true
-		if err := checkpoint(); err != nil {
-			return fail("switcher", err)
+	for _, s := range toggles {
+		if !s.On() {
+			continue
 		}
-		if err := s.Set(false); err != nil {
-			return fail("sharing", err)
+		if step, err := t.turnOff(s.tool, s.recorded, func() error { return s.Set(false) }, s.turnOn, s.done); err != nil {
+			return t.rollback(step, err)
 		}
-		undo = append(undo, func() error { return s.Set(true) })
-		note("sharing", "done", "Sharing is off. Switchers that used this one can work without it.")
-	}
-	if h := m.deps.UseHost; h != nil && h.On() {
-		rec.UseHost = true
-		if err := checkpoint(); err != nil {
-			return fail("switcher", err)
-		}
-		if err := h.Set(false); err != nil {
-			return fail("host", err)
-		}
-		undo = append(undo, func() error { return h.Set(true) })
-		note("host", "done", "This Switcher no longer uses its paired host; the pairing stays.")
 	}
 
-	rec.Phase = "handed_back"
-	if err := checkpoint(); err != nil {
-		return fail("switcher", err)
+	t.rec.Phase = "handed_back"
+	if err := t.checkpoint(); err != nil {
+		return t.rollback("switcher", err)
 	}
-	note("switcher", "done", "Switcher no longer uses its accounts: nothing is routed, refreshed or switched until you set it up again.")
+	t.note("switcher", "done", "Switcher no longer uses its accounts: nothing is routed, refreshed or switched until you set it up again.")
 	m.mu.Lock()
-	m.rec, m.last = &rec, steps
+	m.rec, m.last = &t.rec, t.steps
 	m.mu.Unlock()
 	return m.Status(), nil
 }
 
-func (m *Manager) handBackCodex(ctx context.Context, rec *record, checkpoint func() error, note func(tool, outcome, message string), undo *[]func() error) error {
-	c := m.deps.Codex
+func (t *transition) handBackClaudeCode(ctx context.Context) error {
+	const kept = "Claude Code keeps its current login and refreshes it itself from now on."
+	c := t.deps.ClaudeCode
+	if c == nil {
+		return nil
+	}
+	loggedIn, available := c.LoggedIn()
+	if !available {
+		t.note("claude-code", "skipped", "Switcher has not managed Claude Code's login here; Claude Code keeps whatever login it has.")
+		return nil
+	}
+	if loggedIn {
+		t.note("claude-code", "unchanged", kept)
+		return nil
+	}
+	email, err := c.UseSelected(ctx)
+	switch {
+	case errors.Is(err, errLoginKept):
+		t.note("claude-code", "unchanged", kept)
+	case err != nil:
+		return fmt.Errorf("could not give Claude Code a login: %w", err)
+	case email == "":
+		t.note("claude-code", "skipped", "Claude Code has no login and no Claude account is selected in Switcher; run /login in Claude Code.")
+	default:
+		t.note("claude-code", "done", "Claude Code is now logged in as "+email+" and refreshes that login itself.")
+	}
+	return nil
+}
+
+func (t *transition) handBackCodex(ctx context.Context) error {
+	c := t.deps.Codex
 	// A stopped undo is finished as one, so setting Switcher up again does
 	// not bring the entry back.
 	undoing := c.Check().PendingOperation == "restore"
 	status, err := c.Recover()
 	if err != nil {
-		return codexConfigError(err, c.Check())
+		return &codexError{err, c.Check().Outcome}
 	}
 	// Only a Codex that used Switcher is pointed at it again afterwards; an
 	// entry the user had switched away from is just removed.
 	inUse := !undoing && (status.Condition == "ready" || status.Condition == "misconfigured")
-	uninstall := func(kind string, run func() error) error {
+	kind, uninstall, gone := "tracked", c.Uninstall, "Switcher's entry is gone. "
+	if status.Ownership == "legacy_candidate" {
+		kind, uninstall, gone = "legacy", c.UninstallLegacy, "The older Switcher entry is gone. "
+	}
+	switch {
+	case status.Ownership == "tracked" || status.Ownership == "legacy_candidate":
 		if inUse {
-			rec.CodexConfig = kind
-			if err := checkpoint(); err != nil {
+			before := t.rec.CodexConfig
+			t.rec.CodexConfig = kind
+			if err := t.checkpoint(); err != nil {
+				t.rec.CodexConfig = before
 				return err
 			}
 		}
-		if err := run(); err != nil {
-			return err
+		// A sync can fail after removal. Keep the checkpoint for rollback.
+		if err := uninstall(); err != nil {
+			return &codexError{err, c.Check().Outcome}
 		}
-		if inUse {
-			*undo = append(*undo, c.Install)
-		}
-		return nil
-	}
-	switch {
-	case status.Ownership == "tracked":
-		if err := uninstall("tracked", c.Uninstall); err != nil {
-			return err
-		}
-		note("codex", "done", "Switcher's entry is gone. "+codexcfg.Selection(c.Check()))
-	case status.Ownership == "legacy_candidate":
-		if err := uninstall("legacy", c.UninstallLegacy); err != nil {
-			return err
-		}
-		note("codex", "done", "The older Switcher entry is gone. "+codexcfg.Selection(c.Check()))
+		t.note("codex", "done", gone+codexcfg.Selection(c.Check().Outcome))
 	case status.Condition == "triple_quotes":
-		return codexConfigError(&codexcfg.TripleQuotesError{Line: status.Line}, status)
+		return &codexError{&codexcfg.TripleQuotesError{Line: status.Line}, status}
 	case status.Condition == "invalid":
-		return codexConfigError(codexcfg.ErrInvalidConfig, status)
+		return &codexError{codexcfg.ErrInvalidConfig, status}
 	case status.Condition == "conflict":
-		return codexConfigError(codexcfg.ErrConfigConflict, status)
+		return &codexError{codexcfg.ErrConfigConflict, status}
 	case undoing:
-		note("codex", "done", "Switcher's entry is gone. "+codexcfg.Selection(status))
-	case rec.CodexConfig != "":
-		note("codex", "unchanged", "Codex was not using Switcher. "+codexcfg.Selection(status))
+		t.note("codex", "done", "Switcher's entry is gone. "+codexcfg.Selection(status))
+	case status.Provider == "switcher":
+		t.note("codex", "unchanged", codexcfg.Selection(status))
+	case t.rec.CodexConfig != "":
+		t.note("codex", "unchanged", "Codex was not using Switcher. "+codexcfg.Selection(status))
 	default:
-		note("codex", "unchanged", strings.TrimSpace("Codex was not set up to use Switcher. "+codexcfg.Selection(status)))
+		t.note("codex", "unchanged", strings.TrimSpace("Codex was not set up to use Switcher. "+codexcfg.Selection(status)))
 	}
 
+	const neverRan = "Codex has not run on this computer, so it gets no login; run codex login if you install it."
 	login, err := c.ReadLogin()
 	if err != nil {
 		return fmt.Errorf("could not read Codex's login: %w", err)
 	}
 	switch {
 	case login.Present && login.Store != "file":
-		note("codex-login", "unchanged", "Codex keeps its login in the system keyring; Switcher leaves it alone.")
+		t.note("codex-login", "unchanged", "Codex keeps its login in the system keyring; Switcher leaves it alone.")
 		return nil
 	case login.Present:
-		note("codex-login", "unchanged", "Codex keeps its own login.")
+		t.note("codex-login", "unchanged", "Codex keeps its own login.")
 		return nil
-	case m.deps.Accounts == nil:
-		note("codex-login", "skipped", "Codex has no login; run codex login.")
+	case t.deps.Accounts == nil:
+		t.note("codex-login", "skipped", "Codex has no login; run codex login.")
 		return nil
 	case !c.HasRun():
 		// A login nobody uses would only rotate alongside Switcher's copy
 		// once Codex is installed.
-		note("codex-login", "skipped", "Codex has not run on this computer, so it gets no login; run codex login if you install it.")
+		t.note("codex-login", "skipped", neverRan)
 		return nil
 	}
-	account, ok, err := m.deps.Accounts.SelectedCodex(ctx)
+	account, ok, err := t.deps.Accounts.SelectedCodex(ctx)
 	if err != nil {
 		return fmt.Errorf("could not prepare the selected Codex account: %w", err)
 	}
 	if !ok {
-		note("codex-login", "skipped", "Codex has no login and no Codex account is selected in Switcher; run codex login.")
+		t.note("codex-login", "skipped", "Codex has no login and no Codex account is selected in Switcher; run codex login.")
 		return nil
 	}
-	rec.CodexLogin = account.ID
-	if err := checkpoint(); err != nil {
+	t.rec.CodexLogin = account.ID
+	if err := t.checkpoint(); err != nil {
+		t.rec.CodexLogin = ""
 		return err
 	}
 	written, err := c.WriteLogin(codexcfg.AuthTokens{IDToken: account.Token.IDToken, AccessToken: account.Token.AccessToken,
 		RefreshToken: account.Token.RefreshToken, AccountID: account.Token.AccountID})
+	if err != nil && !errors.Is(err, codexcfg.ErrLoginWriteUncertain) {
+		t.rec.CodexLogin = ""
+	}
 	if errors.Is(err, codexcfg.ErrNoCodex) {
-		rec.CodexLogin = ""
-		note("codex-login", "skipped", "Codex has not run on this computer, so it gets no login; run codex login if you install it.")
+		t.note("codex-login", "skipped", neverRan)
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("could not give Codex a login: %w", err)
 	}
-	rec.CodexLoginDigest = written
-	*undo = append(*undo, func() error { return c.RemoveLoginIfUnchanged(written) })
-	if err := checkpoint(); err != nil {
+	t.rec.CodexLoginDigest = written
+	if err := t.checkpoint(); err != nil {
 		return err
 	}
-	note("codex-login", "done", "Codex is now logged in as "+account.Email+" and refreshes that login itself.")
+	t.note("codex-login", "done", "Codex is now logged in as "+account.Email+" and refreshes that login itself.")
 	return nil
 }
 
@@ -548,16 +769,12 @@ func (e *notHandedBack) Error() string {
 
 func (e *notHandedBack) Unwrap() error { return e.err }
 
-// codexConfigError is a refused Codex change in the words the server uses
-// too (codexcfg.Explain): what happened, its cause, and what config.toml
+// codexError is a refused Codex change in the words the server uses too
+// (codexcfg.Explain): what happened, its cause, and what config.toml
 // selects as read back. The error itself stays wrapped.
-func codexConfigError(err error, status codexcfg.Status) error {
-	return &codexError{err, status}
-}
-
 type codexError struct {
 	err    error
-	status codexcfg.Status
+	status codexcfg.Outcome
 }
 
 func (e *codexError) Error() string { return codexcfg.Explain(e.err, e.status) }
@@ -568,85 +785,64 @@ func (e *codexError) Unwrap() error { return e.err }
 // again. A step that fails is reported; the rest still run, and that tool
 // can be set up again from its own settings.
 func (m *Manager) SetUp(ctx context.Context) (Status, error) {
-	if !m.busy.TryLock() {
-		return m.Status(), ErrBusy
-	}
-	defer m.busy.Unlock()
-	failed, err := m.setUp(ctx)
-	if err != nil {
+	if err := m.beginTransition(ctx); err != nil {
 		return m.Status(), err
 	}
-	if len(failed) > 0 {
-		return m.Status(), fmt.Errorf("Switcher is set up again, except: %v", failed)
-	}
-	return m.Status(), nil
-}
-
-// setUp is SetUp with the busy lock held. It returns the tools that could
-// not be set up again; an error means Switcher stayed handed back.
-func (m *Manager) setUp(ctx context.Context) ([]string, error) {
+	defer m.endTransition()
 	m.mu.Lock()
 	if m.rec == nil {
+		m.last, m.lastPath = nil, ""
 		m.mu.Unlock()
-		return nil, nil
+		return Status{AlreadyOff: true, Steps: []Step{}}, nil
 	}
-	rec := *m.rec
+	t := &transition{Manager: m, rec: *m.rec}
 	m.mu.Unlock()
 
-	var steps []Step
-	var failed []string
-	note := func(tool, outcome, message string) { steps = append(steps, Step{tool, outcome, message}) }
-	failure := func(tool, message string, err error) {
-		note(tool, "failed", message+": "+err.Error())
-		failed = append(failed, tool)
+	if t.rec.Phase == "damaged" {
+		if err := m.resume(); err != nil {
+			return m.Status(), err
+		}
+		t.note("switcher", "warning", "The hand-back record could not be read and was cleared. Codex was not reconnected. "+loginWarning)
+		return t.finish(), nil
+	}
+	if t.rec.CodexPath != "" {
+		if err := t.bindProfile(); err != nil {
+			return m.Status(), err
+		}
+	}
+	if t.skip != "" {
+		t.note("codex", "skipped", t.skip)
+	} else if err := t.reverseLogin(); err != nil {
+		t.note("codex-login", "failed", "Could not take back the login Codex was given: "+err.Error())
+		return t.finish(), fmt.Errorf("could not take back the login Codex was given: %w. Switcher stays handed back.", err)
+	}
+	if err := t.resume(); err != nil {
+		return t.finish(), err
 	}
 
-	// Codex had no login before the hand-back. The one it was given goes back
-	// to Switcher, with any tokens Codex refreshed meanwhile, so the account
-	// has one owner again. Until that works Switcher stays off its accounts.
-	if rec.CodexLogin != "" && m.deps.Codex != nil && m.deps.Accounts != nil {
-		took, adopted, err := m.takeBackCodexLogin(rec.CodexLogin, rec.CodexLoginDigest)
+	var failed []string
+	redone := func(tool string, err error, done, failure string) {
 		if err != nil {
-			note("codex-login", "failed", "Could not take back the login Codex was given: "+err.Error())
-			m.mu.Lock()
-			m.last = steps
-			m.mu.Unlock()
-			return nil, fmt.Errorf("could not take back the login Codex was given: %w; Switcher stays handed back, so try again", err)
+			failure += ": " + err.Error()
+			t.note(tool, "failed", failure)
+			failed = append(failed, failure)
+			return
 		}
-		if took {
-			message := "Switcher took back the login it gave Codex"
-			if adopted {
-				message += ", with the tokens Codex refreshed meanwhile"
-			}
-			message += "."
-			if rec.CodexConfig == "" {
-				message += " Codex has no login again, as before the hand-back; run codex login to give it one."
-			}
-			note("codex-login", "done", message+" Restart Codex if it is running, so it lets go of that login.")
-		}
+		t.note(tool, "done", done)
 	}
-	// The redo steps are safe to repeat, so the record goes only after them:
-	// a Switcher that stops meanwhile stays handed back and redoes them all.
-	if rec.UseHost && m.deps.UseHost != nil {
-		if err := m.deps.UseHost.Set(true); err != nil {
-			failure("host", "Could not use the paired host again", err)
+	if h := m.deps.UseHost; t.rec.UseHost && h != nil {
+		redone("host", h.Set(true), "This Switcher uses its paired host again.", "Could not use the paired host again")
+	}
+	if s := m.deps.Sharing; t.rec.Sharing && s != nil {
+		if m.deps.Paired != nil && m.deps.Paired() {
+			// Paired with a host since sharing was handed back, as an older
+			// release allowed: sharing would loop accounts between them.
+			t.note("sharing", "skipped", "Sharing stays off: this computer uses another Switcher's accounts, and one that does cannot share.")
 		} else {
-			note("host", "done", "This Switcher uses its paired host again.")
+			redone("sharing", s.Set(true), "Sharing is on again.", "Could not turn sharing back on")
 		}
 	}
-	paired := m.deps.Paired != nil && m.deps.Paired()
-	if rec.Sharing && m.deps.Sharing != nil && paired {
-		// Paired with a host since sharing was handed back, as an older
-		// release allowed: sharing would loop accounts between them.
-		note("sharing", "skipped", "Sharing stays off: this computer uses another Switcher's accounts, and one that does cannot share.")
-	} else if rec.Sharing && m.deps.Sharing != nil {
-		if err := m.deps.Sharing.Set(true); err != nil {
-			failure("sharing", "Could not turn sharing back on", err)
-		} else {
-			note("sharing", "done", "Sharing is on again.")
-		}
-	}
-	if d := m.deps.Desktop; rec.Desktop && d != nil {
+	if d := m.deps.Desktop; t.rec.Desktop && d != nil {
 		// A restore that stopped halfway has to finish before Desktop can be
 		// connected again.
 		var err error
@@ -656,96 +852,19 @@ func (m *Manager) setUp(ctx context.Context) ([]string, error) {
 		if err == nil {
 			err = d.Configure(ctx)
 		}
-		if err != nil {
-			failure("claude-desktop", "Could not connect Claude Desktop again", err)
-		} else {
-			note("claude-desktop", "done", "Claude Desktop is connected again; restart it when your work is done.")
-		}
+		redone("claude-desktop", err, "Claude Desktop is connected again; restart it when your work is done.", "Could not connect Claude Desktop again")
 	}
-	if rec.CodexConfig != "" && m.deps.Codex != nil {
-		if err := m.deps.Codex.Install(); err != nil {
-			failure("codex", "Codex was not pointed at Switcher", codexConfigError(err, m.deps.Codex.Check()))
-		} else {
-			note("codex", "done", codexcfg.Selection(m.deps.Codex.Check()))
-		}
+	t.note("switcher", "done", "Switcher uses its accounts again.")
+	if m.deps.ClaudeCode != nil {
+		t.note("claude-code", "done", "Switcher manages Claude Code's account again; switch accounts as before.")
 	}
-	if err := m.save(nil); err != nil {
-		m.mu.Lock()
-		m.last = steps
-		m.mu.Unlock()
-		return nil, fmt.Errorf("could not save the setup: %w; Switcher stays handed back, so try again", err)
+	if err := t.reconnect(); err != nil {
+		failed = append(failed, err.Error())
 	}
-	m.mu.Lock()
-	m.rec = nil
-	m.mu.Unlock()
-	m.apply(false)
-	note("switcher", "done", "Switcher uses its accounts again.")
-	if c := m.deps.ClaudeCode; c != nil {
-		note("claude-code", "done", "Switcher manages Claude Code's account again; switch accounts as before.")
+	if len(failed) > 0 {
+		return t.finish(), errors.New("Hand-back is off. " + strings.Join(failed, " "))
 	}
-	m.mu.Lock()
-	m.last = steps
-	m.mu.Unlock()
-	return failed, nil
-}
-
-// takeBackCodexLogin takes back the login hand-back gave Codex. Only a file
-// that holds nothing but that account's ChatGPT login goes: Switcher adopts
-// its tokens if Codex refreshed them, then removes it. Any other login is
-// Codex's own and stays, and Switcher keeps its own tokens, so neither has
-// two owners.
-func (m *Manager) takeBackCodexLogin(id, written string) (took, adopted bool, err error) {
-	c := m.deps.Codex
-	login, err := c.ReadLogin()
-	if err != nil {
-		return false, false, err
-	}
-	tokens, _, ok := login.Tokens()
-	if !ok || login.APIKey {
-		return false, false, nil
-	}
-	account, err := m.deps.Accounts.Get(id)
-	if errors.Is(err, store.ErrNotFound) {
-		return false, false, nil // removed from Switcher meanwhile: the login is Codex's alone
-	}
-	if err != nil {
-		return false, false, err
-	}
-	if account.Token.AccountID == "" {
-		// Without an account id only the file as written, or one still
-		// holding the account's own refresh token, is known to be Switcher's.
-		if login.Digest() != written && tokens.RefreshToken != account.Token.RefreshToken {
-			return false, false, nil
-		}
-		return true, false, m.removeCodexLogin(login.Digest())
-	}
-	// Team seats share an account id; the email tells them apart.
-	if tokens.AccountID != account.Token.AccountID || !sameEmail(tokens.IDToken, account.Email) {
-		return false, false, nil
-	}
-	if tokens.RefreshToken != account.Token.RefreshToken {
-		token := account.Token
-		token.IDToken, token.AccessToken, token.RefreshToken = tokens.IDToken, tokens.AccessToken, tokens.RefreshToken
-		token.ExpiresAt = jwtClaimsOf(tokens.AccessToken).Exp
-		if err := m.deps.Accounts.AdoptToken(id, token); err != nil {
-			return false, false, err
-		}
-		adopted = true
-	}
-	return true, adopted, m.removeCodexLogin(login.Digest())
-}
-
-// removeCodexLogin removes auth.json while it is still the file as read. One
-// Codex rewrote since is newer still: that is an error, so Switcher stays
-// handed back and the next set-up takes the newer tokens.
-func (m *Manager) removeCodexLogin(read string) error {
-	if err := m.deps.Codex.RemoveLoginIfUnchanged(read); err != nil {
-		return err
-	}
-	if login, err := m.deps.Codex.ReadLogin(); err != nil || login.Digest() != "" {
-		return errors.New("Codex changed its login meanwhile; set Switcher up again to take the newer one")
-	}
-	return nil
+	return t.finish(), nil
 }
 
 // sameEmail reports whether an id token belongs to email. A token or account

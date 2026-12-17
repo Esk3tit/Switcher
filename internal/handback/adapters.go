@@ -13,16 +13,20 @@ import (
 
 // CodexFiles is Switcher's Codex setup in the user's config.toml, pointed
 // at the Switcher listening on port.
-func CodexFiles(configPath string, port int) Codex { return codexFiles{configPath, port} }
-
-type codexFiles struct {
-	path string
-	port int
+func CodexFiles(configPath string, port int, pathErr error) Codex {
+	return codexFiles{configPath, port, codexcfg.ProfileError(configPath, pathErr)}
 }
 
+type codexFiles struct {
+	path    string
+	port    int
+	pathErr error
+}
+
+func (c codexFiles) Profile() (string, error)           { return c.path, c.pathErr }
 func (c codexFiles) Check() codexcfg.Status             { return codexcfg.Check(c.path, c.port) }
-func (c codexFiles) Recover() (codexcfg.Status, error)  { return codexcfg.Recover(c.path, c.port) }
-func (c codexFiles) Install() error                     { return codexcfg.InstallAt(c.path, c.port) }
+func (c codexFiles) Recover() (codexcfg.Outcome, error) { return codexcfg.Recover(c.path, c.port) }
+func (c codexFiles) Install() error                     { return codexcfg.ReconnectAt(c.path, c.port) }
 func (c codexFiles) Uninstall() error                   { return codexcfg.Uninstall(c.path) }
 func (c codexFiles) UninstallLegacy() error             { return codexcfg.UninstallLegacy(c.path) }
 func (c codexFiles) ReadLogin() (codexcfg.Login, error) { return codexcfg.ReadLogin(c.path) }

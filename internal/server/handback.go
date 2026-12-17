@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"switcher/internal/handback"
@@ -12,7 +13,9 @@ import (
 
 func (a *API) registerHandbackRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/handback", a.handleHandbackStatus)
+	mux.HandleFunc("GET /api/handback/guarded", a.handleHandbackStatus)
 	mux.HandleFunc("POST /api/handback", a.handleHandback)
+	mux.HandleFunc("POST /api/handback/guarded", a.handleHandback)
 }
 
 // errHandedBackHost refuses sharing or using another Switcher while this
@@ -72,6 +75,22 @@ func (a *API) handleHandback(w http.ResponseWriter, r *http.Request) {
 		// Switcher uses its accounts again; a tool that could not be set up
 		// is named in the steps.
 		answer := map[string]any{"handback": status}
+		// Recovery can succeed with a warning. Menus and the Accounts banner
+		// do not display the step list, and a notice is not a failed command.
+		if !*body.Enabled {
+			var notices []string
+			for _, step := range status.Steps {
+				if step.Outcome == "warning" || step.Tool == "codex" && (step.Outcome == "skipped" || status.CodexPath == "") {
+					notices = append(notices, step.Message)
+				}
+				for _, offer := range step.Offers {
+					notices = append(notices, offer.Label+" · "+offer.Command)
+				}
+			}
+			if len(notices) > 0 {
+				answer["notice"] = strings.Join(notices, "\n\n")
+			}
+		}
 		if err != nil {
 			answer["warning"] = err.Error()
 		}

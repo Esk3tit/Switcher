@@ -946,3 +946,17 @@ func TestANewCertificateKeepsTheTailnetChoice(t *testing.T) {
 		t.Fatalf("after a restart: %v %+v", err, again.Status())
 	}
 }
+
+func TestHandBackWarningsAreLocal(t *testing.T) {
+	c := NewClient(t.TempDir(), "")
+	for _, flag := range []bool{true, false} {
+		c.hostState = map[string]any{"handback_damaged": !flag, "handback_unverified": flag}
+		mine := map[string]any{"handback_damaged": flag, "handback_unverified": !flag}
+		got := c.State(httptest.NewRequest("GET", "/api/state", nil), func(*http.Request) map[string]any { return mine }, false)
+		for k, v := range mine {
+			if got[k] != v {
+				t.Errorf("used host's %s", k)
+			}
+		}
+	}
+}

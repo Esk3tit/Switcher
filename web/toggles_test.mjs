@@ -26,10 +26,10 @@ test('handed back tools are announced until Switcher is set up again', () => {
 
 test('each tool says what happened to it', () => {
   const html = stepsHTML([
-    { tool: 'codex', outcome: 'done', message: 'Codex uses its previous provider again.' },
+    { tool: 'codex', outcome: 'done', message: 'Codex selects "local".' },
     { tool: 'claude-desktop', outcome: 'failed', message: 'Desktop settings <changed>' },
   ]);
-  assert.match(html, /class="is-done"[\s\S]*✓[\s\S]*<strong>Codex<\/strong> Codex uses its previous provider again\./);
+  assert.match(html, /class="is-done"[\s\S]*✓[\s\S]*<strong>Codex<\/strong> Codex selects &quot;local&quot;\./);
   assert.match(html, /class="is-failed"[\s\S]*✗[\s\S]*Claude Desktop<\/strong> Desktop settings &lt;changed&gt;/);
   assert.equal(stepsHTML([]), '');
 });
@@ -78,6 +78,8 @@ test('both questions say only this computer changes, never its host', () => {
     const q = handbackQuestion(on, { machine: 'computer', host: 'Studio' });
     assert.match(q.message, /^Only this computer's Switcher changes; Studio's Switcher stays as it is\./);
     assert.match(q.title, /this computer/);
+    assert.match(q.message, on ? /removes its entry from Codex’s config\.toml/ : /puts its entry back in Codex’s config\.toml if/);
+    assert.doesNotMatch(q.message, /OpenAI|previous provider|Codex (uses|gets|goes|selects)|Codex and Claude Desktop go/i);
   }
   assert.match(handbackQuestion(true, { machine: 'Mac', host: 'Studio' }).message, /stops using Studio's accounts/);
   assert.doesNotMatch(handbackQuestion(true, { machine: 'Mac' }).message, /Studio|undefined/);
@@ -115,4 +117,66 @@ test('start at login shows only where Switcher manages it', () => {
   assert.match(on, /id="autostart"[^>]*checked/);
   assert.match(on, /switcher\.service/);
   assert.match(autostartHTML({ supported: true, enabled: true, tray: true, message: 'Switcher starts with your desktop session' }), /With your desktop session/);
+});
+
+test('hand-back shows the checked file and the limits of a damaged record', async () => {
+  const status = { handed_back: true, codex_path: '/run/<local>/config.toml', steps: [] };
+  const card = createHandback({ api: async () => status });
+  await card.load();
+  assert.match(card.html(), /\/run\/&lt;local&gt;\/config.toml/);
+  assert.doesNotMatch(card.html(), /can remove Switcher/i);
+  status.damaged = true;
+  await card.load();
+  assert.match(card.html(), /record could not be read/);
+  assert.match(handbackQuestion(false, { damaged: true }).message, /may still hold/);
+});
+
+test('Accounts and Settings both confirm current damage and present the recovery result', async () => {
+  for (const mounted of [false, true]) {
+    for (const outcome of ['damaged', 'mismatch', 'reconnect', 'missing', 'signedOut']) {
+      let status = { handed_back: true }, question;
+      const notes = [];
+      const message = { signedOut: 'Codex is signed out: sign it in again or set it up with Switcher.', damaged: "Codex may still hold a Switcher account's login.", mismatch: 'Switcher stays handed back. The record names A and this Switcher manages B.', reconnect: 'Hand-back is off. Codex was not reconnected.', missing: 'The recorded Codex directory is gone.' }[outcome];
+      const api = async (_, options = {}) => {
+        if (!options.method) return status;
+        if (outcome === 'mismatch') throw Object.assign(new Error(message), { body: { handback: status } });
+        status = { handed_back: false, steps: [{ tool: outcome === 'damaged' ? 'switcher' : 'codex',
+          outcome: outcome === 'missing' ? 'skipped' : outcome === 'reconnect' ? 'failed' : 'done', message }] };
+        return { handback: status, warning: outcome === 'reconnect' ? message : '', notice: outcome !== 'reconnect' ? message : '' };
+      };
+      const card = createHandback({ api, confirm: async q => { question = q; return true; }, toast: text => notes.push(text) });
+      if (mounted) await card.load();
+      status = { handed_back: true, damaged: outcome === 'damaged' };
+      assert.equal(await card.set(false), outcome !== 'mismatch');
+      if (outcome === 'damaged') assert.match(question.message, /may still hold/);
+      assert.ok(notes.some(note => note.includes(message)), outcome);
+    }
+  }
+});
+
+test('a failed status check cannot authorize clearing an unknown record', async () => {
+  let posts = 0;
+  const notes = [];
+  const card = createHandback({ api: async (_, options) => { if (options) posts++; throw new Error('Offline'); }, toast: note => notes.push(note) });
+  assert.equal(await card.set(false), false);
+  assert.equal(posts, 0);
+  assert.deepEqual(notes, ['Offline']);
+});
+
+test('unverified hand-back warns before clearing and shows both Codex notices', async () => {
+  const notice = "Codex may still hold a Switcher account's login. Codex was not reconnected. Available command: switcher setup codex";
+  for (const settings of [false, true]) {
+    let question, result;
+    const card = createHandback({
+      api: async (_, options) => options ? { handback: { handed_back: false }, notice } : { handed_back: true, unverified: true },
+      confirm: q => { question = q; return true; },
+      report: (_, text) => { result = text; },
+    });
+    if (settings) await card.load();
+    await card.set(false);
+    assert.equal(question.confirmLabel, 'Clear record');
+    assert.match(question.message, /may still hold/);
+    assert.doesNotMatch(question.message, /puts its entry back/);
+    assert.equal(result, notice);
+  }
 });

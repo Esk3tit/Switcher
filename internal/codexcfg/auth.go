@@ -2,15 +2,17 @@ package codexcfg
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
+	"golang.org/x/sys/unix"
 )
 
 // Codex keeps its own login in auth.json beside config.toml, unless
@@ -61,41 +63,85 @@ type authFile struct {
 }
 
 // AuthPath is Codex's auth.json for the given config.toml.
-func AuthPath(configPath string) string { return filepath.Join(filepath.Dir(configPath), "auth.json") }
+func AuthPath(configPath string) string {
+	if configPath == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(configPath), "auth.json")
+}
 
-// AuthStore reads where Codex keeps its login. A missing or unreadable
-// setting is Codex's default, the file.
-func AuthStore(configPath string) string {
-	raw, err := os.ReadFile(configPath)
+// Read both settings and credentials relative to the same pinned profile.
+// Only a missing setting means file storage by default.
+func (f *configFiles) authStore() (string, error) {
+	raw, _, err := f.read(f.base, false)
 	if err != nil {
-		return "file"
+		return "", err
 	}
 	var cfg struct {
-		Store string `toml:"cli_auth_credentials_store"`
+		Store *string `toml:"cli_auth_credentials_store"`
 	}
 	if toml.Unmarshal(raw, &cfg) != nil {
-		return "file"
+		return "", errors.New("could not read the login storage setting in config.toml")
 	}
-	switch cfg.Store {
-	case "keyring", "auto":
-		return cfg.Store
+	if cfg.Store == nil {
+		return "file", nil
 	}
-	return "file"
+	switch *cfg.Store {
+	case "file", "keyring", "auto":
+		return *cfg.Store, nil
+	default:
+		return "", errors.New("unknown Codex login storage setting")
+	}
+}
+
+func (f *configFiles) requireFileStorage() error {
+	storage, err := f.authStore()
+	if err != nil {
+		return err
+	}
+	if storage != "file" {
+		return errors.New("Codex does not use file login storage")
+	}
+	return nil
+}
+
+const maxAuthSize = 1 << 20
+
+var errAuthTooLarge = errors.New("Codex auth.json is too large")
+
+func (f *configFiles) authFile() ([]byte, bool, error) {
+	raw, exists, err := f.read("auth.json", false)
+	if err == nil && len(raw) > maxAuthSize {
+		return nil, false, errAuthTooLarge
+	}
+	return raw, exists, err
 }
 
 // ReadLogin inspects Codex's own login. A login kept in the keyring is not
 // read: Present is then true because Switcher cannot tell, and leaves it be.
 func ReadLogin(configPath string) (Login, error) {
-	login := Login{Store: AuthStore(configPath)}
-	if login.Store != "file" {
+	if configPath == "" {
+		return Login{}, ErrNoCodex
+	}
+	files, err := openConfigFiles(configPath, false, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return Login{Store: "file"}, nil
+	}
+	if err != nil {
+		return Login{}, err
+	}
+	defer files.close()
+	storage, err := files.authStore()
+	if err != nil {
+		return Login{}, err
+	}
+	login := Login{Store: storage}
+	if storage != "file" {
 		login.Present = true
 		return login, nil
 	}
-	raw, err := readSmall(AuthPath(configPath))
-	if errors.Is(err, os.ErrNotExist) {
-		return login, nil
-	}
-	if err != nil {
+	raw, exists, err := files.authFile()
+	if err != nil || !exists {
 		return login, err
 	}
 	login.digest = digest(raw)
@@ -124,8 +170,17 @@ func ReadLogin(configPath string) (Login, error) {
 // ErrNoCodex reports that Codex has never run here: its directory is missing.
 var ErrNoCodex = errors.New("Codex has not run on this computer")
 
+// ErrLoginWriteUncertain means the failed write could not be cleaned up.
+var ErrLoginWriteUncertain = errors.New("the incomplete Codex login could not be removed")
+
+// ErrLoginKept names a file that could not safely be put back or removed.
+var ErrLoginKept = errors.New("Switcher kept a login as")
+
 // HasRun reports whether Codex has run here: its directory exists.
 func HasRun(configPath string) bool {
+	if configPath == "" {
+		return false
+	}
 	info, err := os.Lstat(filepath.Dir(configPath))
 	return err == nil && info.IsDir()
 }
@@ -135,61 +190,136 @@ func HasRun(configPath string) bool {
 // Codex's directory: a login nobody uses would only rotate alongside
 // Switcher's copy once Codex is installed.
 func WriteLogin(configPath string, tokens AuthTokens, now time.Time) (string, error) {
+	if configPath == "" {
+		return "", ErrNoCodex
+	}
 	if tokens.AccessToken == "" || tokens.RefreshToken == "" {
 		return "", errors.New("the account has no complete login to hand to Codex")
 	}
-	dir := filepath.Dir(configPath)
-	info, err := os.Lstat(dir)
+	files, err := openConfigFiles(configPath, false, false)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", ErrNoCodex
 	}
-	if err != nil || !info.IsDir() {
-		return "", errors.New("the Codex directory is not a plain directory")
+	if err != nil {
+		return "", err
+	}
+	defer files.close()
+	if err := files.requireFileStorage(); err != nil {
+		return "", err
 	}
 	raw, err := json.MarshalIndent(authFile{AuthMode: "chatgpt", Tokens: &tokens, LastRefresh: now.UTC().Format(time.RFC3339Nano)}, "", "  ")
 	if err != nil {
 		return "", err
 	}
 	raw = append(raw, '\n')
-	f, err := os.OpenFile(AuthPath(configPath), os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	fd, err := unix.Openat(files.dir, "auth.json", unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return "", err
 	}
-	// A file that failed halfway is removed: an error means Codex got no
-	// login, so none of Switcher's tokens may be left with it.
-	err = errors.Join(func() error { _, err := f.Write(raw); return err }(), f.Sync())
-	if err = errors.Join(err, f.Close()); err != nil {
-		os.Remove(AuthPath(configPath))
-		return "", err
+	f := os.NewFile(uintptr(fd), "auth.json")
+	_, err = f.Write(raw)
+	if err = errors.Join(err, f.Sync()); err != nil {
+		// Pin the created inode until cleanup finishes, even if Codex
+		// has already replaced its directory entry.
+		defer f.Close()
+		return "", files.failedLoginWrite(err, f)
+	}
+	if err := f.Close(); err != nil {
+		// The descriptor can no longer prove which file to remove.
+		return "", errors.Join(ErrLoginWriteUncertain, err)
 	}
 	return digest(raw), nil
 }
 
-// RemoveLoginIfUnchanged deletes an auth.json Switcher wrote, but only while
-// it still holds exactly what Switcher wrote.
+func (f *configFiles) failedLoginWrite(cause error, created *os.File) error {
+	original, err := created.Stat()
+	if err == nil {
+		err = f.removeLogin(func(file *os.File) (bool, error) {
+			info, err := file.Stat()
+			return os.SameFile(original, info), err
+		})
+	}
+	if err != nil {
+		return errors.Join(ErrLoginWriteUncertain, cause, err)
+	}
+	return cause
+}
+
+// Move the name first. A writer replacing auth.json while we check the
+// captured file must never have its new login unlinked or overwritten.
+func (f *configFiles) removeLogin(matches func(*os.File) (bool, error)) error {
+	var st unix.Stat_t
+	err := unix.Fstatat(f.dir, "auth.json", &st, unix.AT_SYMLINK_NOFOLLOW)
+	if err == nil && (st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != os.Getuid()) {
+		return errors.New("expected a user-owned regular auth.json")
+	}
+	aside := "auth.json.switcher-kept-" + rand.Text()
+	if err == nil {
+		err = unix.Renameat(f.dir, "auth.json", f.dir, aside)
+	}
+	if errors.Is(err, unix.ENOENT) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	file, err := f.openLogin(aside)
+	match := false
+	if err == nil {
+		defer file.Close()
+		match, err = matches(file)
+	}
+	var stuck error
+	if !match || err != nil {
+		// Link, never rename back: a newer login wins the original name.
+		stuck = unix.Linkat(f.dir, aside, f.dir, "auth.json", 0)
+	}
+	if stuck == nil {
+		stuck = unix.Unlinkat(f.dir, aside, 0)
+	}
+	if stuck == nil {
+		return err
+	}
+	if file != nil {
+		stuck = errors.Join(stuck, file.Chmod(0600))
+	}
+	return fmt.Errorf("%w %q in your Codex folder: %w", ErrLoginKept, aside, errors.Join(err, stuck))
+}
+
+// openLogin returns no file unless it is a regular one this user owns.
+func (f *configFiles) openLogin(name string) (*os.File, error) {
+	fd, err := unix.Openat(f.dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.checkFile(fd, false); err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), name), nil
+}
+
+// RemoveLoginIfUnchanged only removes the login observed by the caller.
 func RemoveLoginIfUnchanged(configPath, written string) error {
-	raw, err := readSmall(AuthPath(configPath))
+	if configPath == "" {
+		return ErrNoCodex
+	}
+	files, err := openConfigFiles(configPath, false, false)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if digest(raw) != written {
-		return nil
+	defer files.close()
+	if err := files.requireFileStorage(); err != nil {
+		return err
 	}
-	return os.Remove(AuthPath(configPath))
-}
-
-func readSmall(path string) ([]byte, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
-	if err == nil && len(raw) > 1<<20 {
-		return nil, errors.New("Codex auth.json is too large")
-	}
-	return raw, err
+	return files.removeLogin(func(file *os.File) (bool, error) {
+		raw, err := io.ReadAll(io.LimitReader(file, maxAuthSize+1))
+		if len(raw) > maxAuthSize {
+			return false, errAuthTooLarge
+		}
+		return digest(raw) == written, err
+	})
 }

@@ -88,9 +88,9 @@ func (f *handbackFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	switch r.Method + " " + r.URL.Path {
-	case "GET /api/handback":
+	case "GET /api/handback/guarded":
 		json.NewEncoder(w).Encode(map[string]any{"handed_back": f.handedBack, "steps": []any{}})
-	case "POST /api/handback":
+	case "POST /api/handback/guarded":
 		var body map[string]bool
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		f.posts = append(f.posts, body["enabled"])
@@ -114,7 +114,7 @@ func TestHandBackNeedsYesAndReportsEachTool(t *testing.T) {
 		t.Fatal("handed back without --yes")
 	}
 	code, out, errOut := run(t, srv.URL, "", "hand-back", "on", "--yes")
-	if code != 0 || !strings.Contains(out, "✓ codex: Switcher's entry is gone. Codex's config.toml selects \"openai\".") || !strings.Contains(out, "hand-back off") {
+	if code != 0 || !strings.Contains(out, "✓ codex: Switcher's entry is gone. Codex's config.toml selects \"openai\".") || strings.Contains(out, "can be removed") || !strings.Contains(out, "Caller config.toml") {
 		t.Fatalf("hand-back on: %d %q %q", code, out, errOut)
 	}
 	code, out, _ = run(t, srv.URL, "", "hand-back", "--json")
@@ -122,7 +122,7 @@ func TestHandBackNeedsYesAndReportsEachTool(t *testing.T) {
 	if code != 0 || json.Unmarshal([]byte(out), &status) != nil || status["handed_back"] != true {
 		t.Fatalf("status: %d %q", code, out)
 	}
-	if code, out, _ := run(t, srv.URL, "", "hand-back", "off"); code != 0 || !strings.Contains(out, "set up again") {
+	if code, out, _ := run(t, srv.URL, "", "hand-back", "off"); code != 0 || !strings.Contains(out, "Hand-back is off") {
 		t.Fatalf("hand-back off: %d %q", code, out)
 	}
 	if len(f.posts) != 2 || !f.posts[0] || f.posts[1] {
@@ -185,5 +185,69 @@ func TestUpdateHostAsksForYesBeforeInstalling(t *testing.T) {
 	code, out, _ = run(t, srv.URL, "", "update-host", "--yes")
 	if code != 0 || !strings.Contains(out, "Update it on Studio once") || strings.Join(f.actions, ",") != "check" {
 		t.Fatalf("older host: %d %q %v", code, out, f.actions)
+	}
+}
+
+func TestStatusDistinguishesDamagedHandback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/state" {
+			w.Write([]byte(`{"handed_back":true,"handback_damaged":true}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	if code, out, _ := run(t, srv.URL, "", "status", "--json"); code != 0 || !strings.Contains(out, `"handback_damaged":true`) {
+		t.Error("missing damage flag")
+	}
+	if code, out, _ := run(t, srv.URL, "", "status"); code != 0 || !strings.Contains(out, "could not be read") {
+		t.Error("missing damage warning")
+	}
+}
+
+func TestUnverifiedHandbackAndCombinedNotice(t *testing.T) {
+	const notice = "Codex may still hold a Switcher account's login. Codex was not reconnected. Available command: switcher setup codex"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/state":
+			w.Write([]byte(`{"handed_back":true,"handback_unverified":true}`))
+		case "/api/handback/guarded":
+			if r.Method == "GET" {
+				w.Write([]byte(`{"handed_back":true,"unverified":true}`))
+				return
+			}
+			json.NewEncoder(w).Encode(map[string]any{"handback": map[string]any{"handed_back": false, "steps": []map[string]string{{"tool": "switcher", "outcome": "done", "message": "Resumed accounts."}}}, "notice": notice})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	for _, cmd := range []string{"status", "hand-back"} {
+		if code, out, _ := run(t, srv.URL, "", cmd, "--json"); code != 0 || !strings.Contains(out, "unverified") {
+			t.Error("missing flag", cmd)
+		}
+		if code, out, _ := run(t, srv.URL, "", cmd); code != 0 || !strings.Contains(out, "could not verify") {
+			t.Error("missing explanation", cmd)
+		}
+	}
+	for _, args := range [][]string{{"hand-back", "off"}, {"hand-back", "off", "--json"}} {
+		if code, out, _ := run(t, srv.URL, "", args...); code != 0 || !strings.Contains(out, "may still hold") || !strings.Contains(out, "switcher setup codex") {
+			t.Error("lost combined notice")
+		}
+	}
+}
+
+func TestHandbackSignedOutNotice(t *testing.T) {
+	const notice = "Codex is signed out: sign it in again or set it up with Switcher."
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"handback": map[string]any{"handed_back": false, "steps": []map[string]string{{"tool": "codex-login", "outcome": "warning", "message": notice}}}, "notice": notice})
+	}))
+	defer srv.Close()
+	if code, out, _ := run(t, srv.URL, "", "hand-back", "off"); code != 0 || strings.Count(out, notice) != 1 {
+		t.Error("expected one sign-out notice")
+	}
+	var result struct{ Notice string }
+	if code, out, _ := run(t, srv.URL, "", "hand-back", "off", "--json"); code != 0 || json.Unmarshal([]byte(out), &result) != nil || result.Notice != notice {
+		t.Error("lost JSON sign-out notice")
 	}
 }
