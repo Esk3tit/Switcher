@@ -2,9 +2,12 @@ package handback
 
 import (
 	"errors"
+	"slices"
 
 	"switcher/internal/codexcfg"
 )
+
+var errLoginUnverified = errors.New("the recorded Codex login could not be verified")
 
 // Retry and rollback must account for the login before resuming accounts.
 // Only explicit off can accept an unverifiable login with a warning.
@@ -12,15 +15,15 @@ func (t *transition) reclaim() error {
 	if t.rec.CodexLogin == "" {
 		return nil
 	}
-	if !codexProven(&t.rec) {
-		return errors.New("the recorded Codex login could not be verified")
+	if !t.rec.codexProven() {
+		return errLoginUnverified
 	}
 	result, err := t.takeBackCodexLogin()
 	if err != nil {
 		return err
 	}
 	if result == loginUnknown {
-		return errors.New("the recorded Codex login could not be verified")
+		return errLoginUnverified
 	}
 	t.rec.CodexLogin, t.rec.CodexLoginDigest = "", ""
 	return nil
@@ -90,31 +93,30 @@ func (t *transition) takeBackCodexLogin() (loginResult, error) {
 		return loginUnknown, nil
 	}
 	sameToken := tokens.RefreshToken == account.Token.RefreshToken
-	if t.rec.CodexLoginDigest == "" {
+	switch {
+	case t.rec.CodexLoginDigest == "":
 		// A crash before the digest checkpoint can leave a file. The stored
 		// refresh token can identify that file, but cannot prove a refresh.
 		if !sameToken || t.removeCodexLogin(login.Digest()) != nil {
 			return loginUnknown, nil
 		}
 		return loginTaken, nil
-	}
-	result := loginTaken
-	if id == "" {
+	case id == "":
 		if login.Digest() != t.rec.CodexLoginDigest && !sameToken {
 			return loginUnknown, nil
 		}
-	} else if tokens.AccountID == "" {
+	case tokens.AccountID == "":
 		return loginUnknown, nil
-	} else if !sameToken {
+	case !sameToken:
 		token := account.Token
 		token.IDToken, token.AccessToken, token.RefreshToken = tokens.IDToken, tokens.AccessToken, tokens.RefreshToken
 		token.ExpiresAt = jwtClaimsOf(tokens.AccessToken).Exp
 		if err := t.deps.Accounts.AdoptToken(t.rec.CodexLogin, token); err != nil {
 			return loginUnknown, err
 		}
-		result = loginAdopted
+		return loginAdopted, t.removeCodexLogin(login.Digest())
 	}
-	return result, t.removeCodexLogin(login.Digest())
+	return loginTaken, t.removeCodexLogin(login.Digest())
 }
 
 func (m *Manager) removeCodexLogin(read string) error {
@@ -141,11 +143,7 @@ func (t *transition) reportLegacyEntry() {
 				t.note("codex", "unchanged", "Codex already selects Switcher. Its config.toml was left unchanged.")
 				return
 			}
-			for _, o := range status.Offers {
-				if o.Connects() {
-					step.Offers = append(step.Offers, o)
-				}
-			}
+			step.Offers = slices.DeleteFunc(status.Offers, func(o codexcfg.Offer) bool { return !o.Connects() })
 			reason = status.Refusal
 			if reason == "" {
 				reason = "The current configuration has no connecting action (" + status.Condition + ")."

@@ -319,7 +319,7 @@ func (m *Manager) Status() Status {
 	if m.rec != nil {
 		s.HandedBack, s.Since, s.Incomplete = true, m.rec.Since, m.rec.Phase == "handing_back"
 		s.Damaged = m.rec.Phase == "damaged"
-		s.Unverified = !codexProven(m.rec)
+		s.Unverified = !m.rec.codexProven()
 		s.CodexPath = m.rec.CodexPath
 	}
 	return s
@@ -388,9 +388,7 @@ func (m *Manager) checkProfile(rec *record) (string, error) {
 			return "The recorded Codex directory is gone. Codex was skipped. " + loginWarning, nil
 		}
 	}
-	if !rec.hasCodexClaim() {
-		rec.CodexPath = current
-	}
+	rec.CodexPath = current
 	return "", nil
 }
 
@@ -511,7 +509,7 @@ func (m *Manager) HandBack(ctx context.Context) (Status, error) {
 	defer m.endTransition()
 	t := &transition{Manager: m, rec: record{Phase: "handing_back", Since: m.deps.Now().UTC()}}
 	if prev := m.current(); prev != nil {
-		if !codexProven(prev) {
+		if !prev.codexProven() {
 			return m.Status(), errors.New("Switcher could not verify the recorded Codex changes. Switcher stays handed back. hand-back off clears the record.")
 		}
 		switch prev.Phase {
@@ -533,6 +531,7 @@ func (m *Manager) HandBack(ctx context.Context) (Status, error) {
 			return m.Status(), nil
 		}
 		t.rec = *prev
+		// Only a Codex claim ties a retry to the recorded profile.
 		if !prev.hasCodexClaim() {
 			t.rec.CodexPath = ""
 		}

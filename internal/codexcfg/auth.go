@@ -91,6 +91,17 @@ func (f *configFiles) authStore() (string, error) {
 	}
 }
 
+func (f *configFiles) requireFileStorage() error {
+	storage, err := f.authStore()
+	if err != nil {
+		return err
+	}
+	if storage != "file" {
+		return errors.New("Codex does not use file login storage")
+	}
+	return nil
+}
+
 func (f *configFiles) authFile() ([]byte, bool, error) {
 	raw, exists, err := f.read("auth.json", false)
 	if err == nil && len(raw) > 1<<20 {
@@ -152,6 +163,9 @@ func ReadLogin(configPath string) (Login, error) {
 // ErrNoCodex reports that Codex has never run here: its directory is missing.
 var ErrNoCodex = errors.New("Codex has not run on this computer")
 
+// ErrLoginWriteUncertain means the failed write could not be cleaned up.
+var ErrLoginWriteUncertain = errors.New("the incomplete Codex login could not be removed")
+
 // HasRun reports whether Codex has run here: its directory exists.
 func HasRun(configPath string) bool {
 	if configPath == "" {
@@ -188,7 +202,7 @@ func WriteLogin(configPath string, tokens AuthTokens, now time.Time) (string, er
 		return "", err
 	}
 	raw = append(raw, '\n')
-	fd, err := unix.Openat(files.dir, "auth.json", unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	fd, err := unix.Openat(files.dir, "auth.json", unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return "", err
 	}
@@ -205,17 +219,6 @@ func (f *configFiles) failedLoginWrite(cause error) error {
 		return errors.Join(ErrLoginWriteUncertain, cause, err)
 	}
 	return cause
-}
-
-func (f *configFiles) requireFileStorage() error {
-	storage, err := f.authStore()
-	if err != nil {
-		return err
-	}
-	if storage != "file" {
-		return errors.New("Codex does not use file login storage")
-	}
-	return nil
 }
 
 // RemoveLoginIfUnchanged only removes the login observed by the caller.
@@ -240,6 +243,3 @@ func RemoveLoginIfUnchanged(configPath, written string) error {
 	}
 	return unix.Unlinkat(files.dir, "auth.json", 0)
 }
-
-// ErrLoginWriteUncertain means the failed write could not be cleaned up.
-var ErrLoginWriteUncertain = errors.New("the incomplete Codex login could not be removed")

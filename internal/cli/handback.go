@@ -129,8 +129,7 @@ func runHandBack(c *ctx, args []string) error {
 		fmt.Fprintln(&b, "!", answer.Notice)
 	}
 	for _, step := range answer.Handback.Steps {
-		// Menus receive the same warnings and offers in one notice. Avoid
-		// repeating a step that the notice already displayed.
+		// The notice already carries these steps' warnings and offers.
 		if answer.Notice != "" && strings.Contains(answer.Notice, step.Message) {
 			continue
 		}

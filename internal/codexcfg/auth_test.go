@@ -103,6 +103,7 @@ func TestReadLoginKeepsWhatItDoesNotUnderstand(t *testing.T) {
 }
 
 func TestLoginFilesRefuseReplacedDirectoriesAndUnreadableSettings(t *testing.T) {
+	configs := map[string]string{"malformed": "x=[", "empty store": "cli_auth_credentials_store=''", "keyring": "cli_auth_credentials_store='keyring'"}
 	for _, kind := range []string{"directory", "parent", "config", "malformed", "empty store", "keyring"} {
 		t.Run(kind, func(t *testing.T) {
 			base := t.TempDir()
@@ -132,16 +133,8 @@ func TestLoginFilesRefuseReplacedDirectoriesAndUnreadableSettings(t *testing.T) 
 				if err := os.Symlink(filepath.Join(base, "missing"), path); err != nil {
 					t.Fatal(err)
 				}
-			case "empty store":
-				if err := os.WriteFile(path, []byte("cli_auth_credentials_store=''"), 0600); err != nil {
-					t.Fatal(err)
-				}
-			case "malformed":
-				if err := os.WriteFile(path, []byte("x=["), 0600); err != nil {
-					t.Fatal(err)
-				}
-			case "keyring":
-				if err := os.WriteFile(path, []byte("cli_auth_credentials_store='keyring'"), 0600); err != nil {
+			default:
+				if err := os.WriteFile(path, []byte(configs[kind]), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}

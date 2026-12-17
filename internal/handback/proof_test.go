@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,24 +30,28 @@ func writeTestFile(t *testing.T, path, content string) {
 	}
 }
 
+// replaceWithLink moves path aside and links it to target instead.
+func replaceWithLink(t *testing.T, path, target string) {
+	t.Helper()
+	if err := os.Rename(path, path+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestLegacyOffNeverChangesCurrentProfile(t *testing.T) {
 	for _, kind := range []string{"same", "swapped", "already connected", "another connected", "unresolved", "setup unavailable"} {
 		t.Run(kind, func(t *testing.T) {
 			f, m, acct := handedBackWithCodexLogin(t)
 			rec := *m.current()
 			rec.CodexPath = ""
-			original := f.codexPath
 			switch kind {
 			case "swapped", "another connected":
 				b := codexTempDir(t)
 				if kind == "swapped" {
-					dir := filepath.Dir(original)
-					if err := os.Rename(dir, dir+"-old"); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.Symlink(b, dir); err != nil {
-						t.Fatal(err)
-					}
+					replaceWithLink(t, filepath.Dir(f.codexPath), b)
 				}
 				f.codexPath = filepath.Join(b, "config.toml")
 				f.codex = CodexFiles(f.codexPath, 8787, nil)
@@ -72,7 +77,7 @@ func TestLegacyOffNeverChangesCurrentProfile(t *testing.T) {
 			if err != nil || st.HandedBack || f.accounts.handedBack {
 				t.Fatalf("legacy off failed: %v", err)
 			}
-			if got, err := os.ReadFile(auth); err != nil || string(got) != login || len(f.accounts.adopted) != 0 {
+			if readText(t, auth) != login || len(f.accounts.adopted) != 0 {
 				t.Error("adopted or changed an unowned login")
 			}
 			if readText(t, f.codexPath) != before || st.CodexPath != "" {
@@ -95,14 +100,7 @@ func TestLegacyOffNeverChangesCurrentProfile(t *testing.T) {
 				if !strings.Contains(msg, "unavailable") {
 					t.Error("missing reason for unavailable setup")
 				}
-			} else {
-				for _, step := range st.Steps {
-					for _, o := range step.Offers {
-						if o.Connects() {
-							return
-						}
-					}
-				}
+			} else if !slices.ContainsFunc(st.Steps, func(s Step) bool { return slices.ContainsFunc(s.Offers, codexcfg.Offer.Connects) }) {
 				t.Error("missing setup offer")
 			}
 		})
@@ -179,7 +177,7 @@ func TestUnverifiedHandBackRefusesBeforeAnyChange(t *testing.T) {
 			if kind != "directory gone" && c.checked {
 				t.Error("consulted the unverified profile")
 			}
-			if raw, err := os.ReadFile(path); err != nil || string(raw) != before {
+			if readText(t, path) != before {
 				t.Error("changed checkpoint")
 			}
 		})
@@ -219,12 +217,7 @@ func TestLoginRecoveryEvidence(t *testing.T) {
 				if kind == "auth symlink" {
 					p = auth
 				}
-				if err := os.Rename(p, p+"-real"); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(p+"-real", p); err != nil {
-					t.Fatal(err)
-				}
+				replaceWithLink(t, p, p+"-old")
 			case "unknown id":
 				acct.Token.AccountID = ""
 				f.accounts.accounts[acct.ID] = acct
@@ -346,14 +339,7 @@ func TestHandBackChecksDirectoryBeforeClaude(t *testing.T) {
 func TestRollbackRefusesSwappedDirectory(t *testing.T) {
 	f, m, acct := rotateLoginDuringRestore(t)
 	f.desktop.onRestore = func() {
-		dir := filepath.Dir(f.codexPath)
-		b := codexTempDir(t)
-		if err := os.Rename(dir, dir+"-old"); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(b, dir); err != nil {
-			t.Fatal(err)
-		}
+		replaceWithLink(t, filepath.Dir(f.codexPath), codexTempDir(t))
 		writeTestFile(t, codexcfg.AuthPath(f.codexPath), `{"tokens":{"id_token":"`+idToken(acct.Email)+`","refresh_token":"other","account_id":"acct"}}`)
 	}
 	f.desktop.restoreErr = errors.New("stop")

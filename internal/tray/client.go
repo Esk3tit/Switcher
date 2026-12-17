@@ -52,7 +52,7 @@ type State struct {
 		} `json:"host_update"`
 	} `json:"remote"`
 	HandedBack         bool `json:"handed_back"`
-	HandbackUnverified bool `json:"handback_unverified,omitempty"`
+	HandbackUnverified bool `json:"handback_unverified"`
 	HandbackDamaged    bool `json:"handback_damaged"`
 	Autostart          *struct {
 		Supported bool `json:"supported"`

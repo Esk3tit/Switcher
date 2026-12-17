@@ -316,15 +316,17 @@ required; OpenCode Go uses its own API key.
   poll, banked reset or Claude Code switch, because a refresh token rotated by two owners signs one of
   them out. Switcher checkpoints each change in
   `~/.switcher/handback.json`. An interrupted hand-back can finish without
-  reconnecting Codex when Switcher can verify the recorded changes. On failure Switcher first takes back any login it
-  gave Codex, adopting refreshed tokens, then rolls back the other tools.
+  reconnecting Codex when Switcher can verify the recorded changes. On
+  failure Switcher first takes back any login it gave Codex, adopting
+  refreshed tokens, then rolls back the other tools.
   A failed rollback keeps accounts stopped. On rollback or reversal the
   record must be cleared before accounts resume. Codex reconnects last.
   If that fails, hand-back is off and the result shows any setup offers.
   An unreadable or invalid record keeps accounts stopped until explicit
   `switcher hand-back off` clears it. This cannot reconnect Codex or
   recover a login from the damaged record. An unverified record also
-  blocks retry. Before clearing it, review the [Codex recovery rules](#codex-recovery).
+  blocks retry. Before clearing it, review the
+  [Codex recovery rules](#codex-recovery).
 - **Linux**: the same server, dashboard, sharing and command line, with a tray
   icon instead of the menu bar app, `systemd-inhibit` for keep awake and a
   systemd user service for Start at login. See [Linux](linux.md).

@@ -105,6 +105,6 @@ func (r *record) decode(raw []byte) bool {
 func (r *record) hasCodexClaim() bool { return r.CodexConfig != "" || r.CodexLogin != "" }
 
 // Evidence belongs to the original write. A restart cannot supply it.
-func codexProven(r *record) bool {
+func (r *record) codexProven() bool {
 	return !r.hasCodexClaim() || r.CodexPath != "" && (r.CodexLogin == "" || r.CodexLoginDigest != "")
 }
