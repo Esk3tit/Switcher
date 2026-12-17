@@ -3,8 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,7 +11,6 @@ import (
 
 	"switcher/internal/codexcfg"
 	"switcher/internal/handback"
-	"switcher/internal/settings"
 )
 
 // codexMessageRules are the phrases no message about Codex's config may
@@ -156,12 +153,8 @@ func TestCodexMessagesStateFactsOnly(t *testing.T) {
 			t.Run(state.name+"/"+strings.Join(command, " "), func(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "config.toml")
 				state.place(t, path)
-				a := &API{Settings: settings.New(t.TempDir()), CodexConfigPath: path, Port: 8787}
-				mux := http.NewServeMux()
-				a.Register(mux)
-				srv := httptest.NewServer(mux)
-				t.Cleanup(srv.Close)
-				_, out, errOut := runCLI(t, srv.URL, command...)
+				_, url := codexAPI(t, path)
+				_, out, errOut := runCLI(t, url, command...)
 				if command[0] == "setup" && len(command) == 1 {
 					for _, line := range strings.Split(out, "\n") {
 						if strings.HasPrefix(line, "Codex CLI") {
@@ -205,12 +198,8 @@ func TestCodexMessagesStateFactsOnly(t *testing.T) {
 func TestCodexResultsAreReadBack(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	codexStates[6].place(t, path) // interrupted undo, user picked ollama
-	a := &API{Settings: settings.New(t.TempDir()), CodexConfigPath: path, Port: 8787}
-	mux := http.NewServeMux()
-	a.Register(mux)
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	code, out, errOut := runCLI(t, srv.URL, "setup", "codex", "--undo")
+	_, url := codexAPI(t, path)
+	code, out, errOut := runCLI(t, url, "setup", "codex", "--undo")
 	if code != 0 || !strings.Contains(out, `"ollama"`) || strings.Contains(out, "openai") {
 		t.Fatalf("undo: %d %q %q", code, out, errOut)
 	}
@@ -242,16 +231,12 @@ func TestTripleQuotesAreReportedWithTheirLine(t *testing.T) {
 	} {
 		path := filepath.Join(t.TempDir(), "config.toml")
 		writeConfig(t, path, tc.config)
-		a := &API{Settings: settings.New(t.TempDir()), CodexConfigPath: path, Port: 8787}
-		mux := http.NewServeMux()
-		a.Register(mux)
-		srv := httptest.NewServer(mux)
-		t.Cleanup(srv.Close)
-		_, out, _ := runCLI(t, srv.URL, "setup", "--json")
+		_, url := codexAPI(t, path)
+		_, out, _ := runCLI(t, url, "setup", "--json")
 		if !strings.Contains(out, `"condition":"triple_quotes"`) || !strings.Contains(out, `"line":`+tc.line) {
 			t.Fatalf("%q status: %s", tc.config, out)
 		}
-		code, out, errOut := runCLI(t, srv.URL, "setup", "codex")
+		code, out, errOut := runCLI(t, url, "setup", "codex")
 		if code == 0 || !strings.Contains(out+errOut, "three quote marks in a row on line "+tc.line) {
 			t.Fatalf("%q setup: %d %s %s", tc.config, code, out, errOut)
 		}

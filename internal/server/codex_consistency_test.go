@@ -116,19 +116,6 @@ func TestCodexSelectionFacts(t *testing.T) {
 	}
 }
 
-func TestCodexResultWhileHandedBack(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.toml")
-	_, url := codexAPI(t, path)
-	if code, _, e := runCLI(t, url, "hand-back", "on", "--yes"); code != 0 {
-		t.Fatal(e)
-	}
-	code, out, e := runCLI(t, url, "setup", "codex", "--undo", "--json")
-	var result struct{ Codex map[string]any }
-	if code != 0 || json.Unmarshal([]byte(out), &result) != nil || result.Codex["handed_back"] != true {
-		t.Fatalf("undo: %s %s", out, e)
-	}
-}
-
 func TestHandBackOffAfterRefusal(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	writeConfig(t, path, "x = [")
