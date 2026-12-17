@@ -16,6 +16,7 @@ func recorder(t *testing.T) (string, func() []string) {
 	var mu sync.Mutex
 	var changes []string
 	insightsAsked := 0
+	updated := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		raw, _ := io.ReadAll(r.Body)
@@ -59,8 +60,15 @@ func recorder(t *testing.T) (string, func() []string) {
 		case "POST /api/awake":
 			io.WriteString(w, `{"supported":true,"active":true,"until":1765480000,"battery_floor":20,"lid_closed":true}`)
 		case "GET /api/update":
+			if updated {
+				io.WriteString(w, `{"current":"1.53.0"}`)
+				return
+			}
 			io.WriteString(w, `{"current":"1.52.0","latest":"v1.53.0","update_available":true}`)
-		case "POST /api/update", "POST /api/update/check", "POST /api/quit":
+		case "POST /api/update":
+			updated = true
+			io.WriteString(w, `{"status":"ok"}`)
+		case "POST /api/update/check", "POST /api/quit":
 			io.WriteString(w, `{"status":"ok"}`)
 		case "GET /api/antigravity/local":
 			io.WriteString(w, `{"status":{"mode":"local","enabled":true,"detected_email":"me@gmail.com","agy_installed":true},"oauth_accounts":0}`)
@@ -129,7 +137,7 @@ func TestEveryFeatureHasACommand(t *testing.T) {
 	expect("Switcher 1.53.0 is out (this is 1.52.0)", "update")
 	expect("Switcher 1.53.0 is out", "update", "check")
 	refuse("--yes", "update", "install")
-	expect("Installing Switcher 1.53.0", "update", "install", "--yes")
+	expect("Switcher updated to 1.53.0.", "update", "install", "--yes")
 
 	expect("Safe local, reading me@gmail.com's quota through agy", "antigravity")
 	refuse("--yes", "antigravity", "mode", "oauth")

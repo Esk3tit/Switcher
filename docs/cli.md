@@ -61,7 +61,7 @@ does this for you, and a source build (`make install`) is the same binary.
 | `switcher antigravity [local on\|off\|sync\|dismiss\|mode local\|oauth --yes]` | How Antigravity's quota is read: Safe local through `agy` (on, off, read now, stop offering the card) or Direct OAuth |
 | `switcher awake [on [2h\|18:30]\|off] [--display-sleep on\|off] [--lid on\|off] [--battery N]` | macOS: keep the Mac awake until turned off, for a while or until a time; let the screen sleep, run with the lid closed, stop on battery at N% |
 | `switcher start` | Start Switcher in the background if it is not running |
-| `switcher update [check\|install --yes]` | Whether a newer Switcher is out; `check` asks now, `install --yes` installs it and restarts Switcher |
+| `switcher update [check\|install --yes]` | Show cached versions, check for a release or install it and confirm the restart |
 | `switcher quit --yes` | Stop Switcher; routing stops until it starts again |
 | `switcher autostart [on\|off]` | Linux: start Switcher at login (systemd user service and the tray) |
 | `switcher tray` | Linux: the tray icon |
@@ -72,6 +72,18 @@ does this for you, and a source build (`make install`) is the same binary.
 An `<account>` is its id, its email, `provider:email` when the same email has
 accounts with several providers, the start of its id, or a unique part of its
 email. `switcher help <command>` explains one command.
+
+## Updating Switcher
+
+`switcher update check --json` asks for the latest release. Before updating,
+check `switcher desktop --json` for requests in flight. A restart cuts them off.
+
+`switcher update install --yes` checks again and waits for Switcher to
+report the expected version or a newer one. With `--json`, `from` is the
+previous version and `current` is the running version. If already up to date,
+the command returns `current`, `latest` and `update_available: false`.
+A failed check or install exits nonzero, as does a restart the command
+cannot confirm within 30 seconds. Use `switcher update` to check again.
 
 ## Codex setup
 

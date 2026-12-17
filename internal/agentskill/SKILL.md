@@ -202,6 +202,14 @@ on`), `menu_usage_bars`,
 
 ## Answering questions
 
+- "Is there an update?" Run `switcher update check --json`. Compare
+  `current` (running) with `latest` (newest release). If `update_available`
+  is true and the user asks to update, first check for requests in flight
+  as above. Run `switcher update install --yes --json` only when idle.
+  It checks again and waits for the restart. Report `from` as the previous
+  version and `current` as the confirmed running version. If already up to
+  date, it returns the check result. If confirmation times out, read
+  `switcher update --json` before considering another install.
 - "How much do I have left?" Read `switcher accounts --json` and answer per
   account in percent left, with when it resets (`resets_at`).
 - "Which account am I on?" The account with `active: true` per provider; for
