@@ -158,6 +158,9 @@ func runSetup(c *ctx, args []string) error {
 			}
 			state = "needs update"
 		}
+		if state == "multiline_string" {
+			client.NextStep = "config.toml has a string in three quotes, which Switcher does not edit; write it on one line, then run switcher setup codex"
+		}
 		rows = append(rows, []string{client.Name, strings.ReplaceAll(state, "_", " "), client.NextStep})
 	}
 	fmt.Fprintln(c.out, table(rows))

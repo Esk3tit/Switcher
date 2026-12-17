@@ -55,6 +55,11 @@ func TestSetupReportsAnOlderCodexEntry(t *testing.T) {
 		t.Fatalf("legacy table:\n%s", out)
 	}
 
+	answer = row(`{"condition":"multiline_string","ownership":"conflict"}`)
+	if _, out, _ = run(t, srv.URL, "", "setup"); !strings.Contains(out, "multiline string") || !strings.Contains(out, "write it on one line") {
+		t.Fatalf("multiline table:\n%s", out)
+	}
+
 	answer = row(`{"condition":"ready","ownership":"tracked","restore_action":"restore"}`)
 	if _, out, _ = run(t, srv.URL, "", "setup", "--json"); strings.Contains(out, "outdated") {
 		t.Fatalf("a current entry reported as outdated: %s", out)

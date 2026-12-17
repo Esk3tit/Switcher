@@ -367,6 +367,8 @@ func writeCodexSetupError(w http.ResponseWriter, err error) {
 		code, message = http.StatusConflict, "Codex selects another provider, so nothing was changed; select Switcher again only if Codex should use it"
 	case errors.Is(err, codexcfg.ErrEntryRemoved):
 		code, message = http.StatusConflict, "Codex's configuration changed after an interrupted change and no longer has Switcher in it, so nothing was changed; set Codex up again only if it should use Switcher"
+	case errors.Is(err, codexcfg.ErrMultilineString):
+		code, message = http.StatusConflict, "Codex's config.toml has a multiline string (three quotes, such as developer_instructions = \"\"\"...\"\"\"), which Switcher does not edit, so nothing was changed. Write that string on one line (with \\n for line breaks) and run this again, or change the provider settings in config.toml yourself"
 	case errors.Is(err, codexcfg.ErrLegacyOwnershipUnknown):
 		code, message = http.StatusConflict, "Legacy Switcher setup has no recoverable previous selection"
 	case errors.Is(err, codexcfg.ErrInvalidConfig):

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
+	"golang.org/x/sys/unix"
 )
 
 // recordedState is a config and its ownership record as one release left
@@ -194,38 +195,71 @@ func squeezed(s string) string {
 
 // The shapes whose states go through every edit; the others differ from them
 // only in how the file begins and ends, which undoing and setting up covers.
-// Each release, operation and stage is edited in one of them, in turn, so
-// the checks stay quick. SWITCHER_FULL_MATRIX=1 runs every edit on every
-// shape, and the pairs below with every other setting.
+// Each release, operation and series of stages is edited in one of them, in
+// turn, so the checks stay quick. SWITCHER_FULL_MATRIX=1 runs every edit on
+// every shape, and the pairs with every other setting.
 var editedShapes = []string{"no file", "CRLF without final newline", "switcher without entry"}
 
-var fullMatrix = os.Getenv("SWITCHER_FULL_MATRIX") != ""
+// fullMatrix is read while the tests run, never before, so that go test's
+// cache tells a full run from a quick one by the variable.
+func fullMatrix() bool { return os.Getenv("SWITCHER_FULL_MATRIX") != "" }
 
 // The tests never lose power, so flushing to disk only slows them; the full
 // matrix keeps it, to run as the app does.
 func init() {
-	if !fullMatrix {
-		syncFile = func(*os.File) error { return nil }
-		syncDir = func(int) error { return nil }
+	syncFile = func(f *os.File) error {
+		if fullMatrix() {
+			return f.Sync()
+		}
+		return nil
+	}
+	syncDir = func(fd int) error {
+		if fullMatrix() {
+			return unix.Fsync(fd)
+		}
+		return nil
 	}
 }
 
-// edited reports whether a state goes through every edit: in the full matrix
-// all do, otherwise one shape of each group, the next one for the next group.
-func edited(s recordedState, groups map[string]int) bool {
-	if fullMatrix {
-		return true
-	}
-	group := s.Release + "/" + s.Operation + "/" + s.Stages[0]
-	turn, seen := groups[group]
-	if !seen {
-		turn = len(groups)
-		groups[group] = turn
-	}
-	return s.Shape == editedShapes[turn%len(editedShapes)]
+// stateGroup is a release, operation and every stage it stopped at.
+func stateGroup(s recordedState) string {
+	return s.Release + "/" + s.Operation + "/" + strings.Join(s.Stages, ",")
 }
 
-func TestEveryRecordedStateRecovers(t *testing.T) {
+// editedStates picks the states that go through every edit: all of them in
+// the full matrix, otherwise one of each group, from the edited shapes in
+// turn, or the group's first state when it has none of them.
+func editedStates(states []recordedState, full bool) map[int]bool {
+	chosen := map[int]bool{}
+	var order []string
+	members := map[string][]int{}
+	for i, s := range states {
+		if full {
+			chosen[i] = true
+			continue
+		}
+		group := stateGroup(s)
+		if _, seen := members[group]; !seen {
+			order = append(order, group)
+		}
+		members[group] = append(members[group], i)
+	}
+	for turn, group := range order {
+		pick := members[group][0]
+		for offset := range editedShapes {
+			shape := editedShapes[(turn+offset)%len(editedShapes)]
+			if i := slices.IndexFunc(members[group], func(i int) bool { return states[i].Shape == shape }); i >= 0 {
+				pick = members[group][i]
+				break
+			}
+		}
+		chosen[pick] = true
+	}
+	return chosen
+}
+
+func recordedStates(t *testing.T) []recordedState {
+	t.Helper()
 	raw, err := os.ReadFile("testdata/recorded_states.json")
 	if err != nil {
 		t.Fatal(err)
@@ -234,10 +268,37 @@ func TestEveryRecordedStateRecovers(t *testing.T) {
 	if err := json.Unmarshal(raw, &states); err != nil {
 		t.Fatal(err)
 	}
-	states = append(states, currentStates(t, states)...)
+	return append(states, currentStates(t, states)...)
+}
 
-	checks, groups := 0, map[string]int{}
-	for _, s := range states {
+// The quick run edits every release, operation and series of stages, so
+// skipping shapes never skips one of them.
+func TestTheQuickMatrixEditsEveryGroup(t *testing.T) {
+	states := recordedStates(t)
+	chosen := editedStates(states, false)
+	covered, groups := map[string]int{}, map[string]bool{}
+	for i, s := range states {
+		groups[stateGroup(s)] = true
+		if chosen[i] {
+			covered[stateGroup(s)]++
+		}
+	}
+	for group := range groups {
+		if covered[group] != 1 {
+			t.Errorf("%s is edited in %d states", group, covered[group])
+		}
+	}
+	if len(groups) < 45 || len(editedStates(states, true)) != len(states) {
+		t.Fatalf("%d groups", len(groups))
+	}
+	t.Logf("%d groups, %d of %d states edited", len(groups), len(chosen), len(states))
+}
+
+func TestEveryRecordedStateRecovers(t *testing.T) {
+	states := recordedStates(t)
+	edited := editedStates(states, fullMatrix())
+	checks := 0
+	for i, s := range states {
 		port := 8787
 		if s.Operation == "update" || s.Operation == "upgrade and move" {
 			port = 9123
@@ -307,7 +368,7 @@ func TestEveryRecordedStateRecovers(t *testing.T) {
 			}
 			undone(t, path, original)
 		})
-		if !edited(s, groups) {
+		if !edited[i] {
 			continue
 		}
 		run("recovery alone only looks", func(t *testing.T, path string) {
@@ -764,4 +825,67 @@ func TestAnInterruptedChangeStopsForAnEditedProviderLine(t *testing.T) {
 			t.Fatalf("resumed setup: %v", err)
 		}
 	})
+}
+
+// Status offers only what the next command would do. Once the user has
+// taken both of Switcher's settings out after an interrupted first setup,
+// nothing is left to resume: following the status must not set Codex up.
+func TestStatusAfterAnInterruptedSetupIsWhatTheFileHolds(t *testing.T) {
+	for _, original := range []string{"m = 1\n", ""} {
+		path := writeFile(t, original)
+		if original == "" {
+			path = filepath.Join(t.TempDir(), "config.toml")
+		}
+		if !stopAt("config_replaced", func() error { return InstallAt(path, 8787) }) {
+			t.Fatal("setup did not stop")
+		}
+		edit(t, path, func(f string) string { return strings.Replace(f, `name = "Switcher"`, `name = "Mine"`, 1) })
+		if st := Check(path, 8787); st.Condition != "conflict" || st.PendingOperation != "install" || st.InstallAction != "" {
+			t.Fatalf("%q: edited lines during a pending setup: %+v", original, st)
+		}
+		edit(t, path, func(string) string { return original })
+		st := Check(path, 8787)
+		if st.Condition == "pending" || st.PendingOperation != "" {
+			t.Fatalf("%q: both settings removed, status still offers to resume: %+v", original, st)
+		}
+		if got, _ := content(path); got != original || !hasRecord(path) {
+			t.Fatalf("%q: checking changed something", original)
+		}
+		// Undo is the command that makes nothing of it.
+		if err := Uninstall(path); err != nil || hasRecord(path) {
+			t.Fatalf("%q: undo: %v", original, err)
+		}
+		if got, _ := content(path); got != original {
+			t.Fatalf("%q: undo changed the file: %q", original, got)
+		}
+	}
+}
+
+// A multiline string is valid TOML Switcher does not edit, which is not the
+// same as Switcher's lines having been edited; an unfinished one is invalid.
+func TestMultilineStringsAreTheirOwnRefusal(t *testing.T) {
+	for _, quote := range []string{`"""`, `'''`} {
+		valid := "developer_instructions = " + quote + "\nBe brief.\n" + quote + "\n"
+		path := writeFile(t, valid)
+		for _, err := range []error{InstallAt(path, 8787), ReselectAt(path, 8787)} {
+			if !errors.Is(err, ErrMultilineString) {
+				t.Fatalf("%s: %v", quote, err)
+			}
+		}
+		if st := Check(path, 8787); st.Condition != "multiline_string" || st.InstallAction != "" {
+			t.Fatalf("%s: %+v", quote, st)
+		}
+		if got := read(t, path); got != valid {
+			t.Fatalf("%s: changed %q", quote, got)
+		}
+		broken := writeFile(t, "developer_instructions = "+quote+"\nBe brief.\n")
+		for _, err := range []error{InstallAt(broken, 8787), Uninstall(broken)} {
+			if !errors.Is(err, ErrInvalidConfig) || errors.Is(err, ErrConfigConflict) {
+				t.Fatalf("%s unfinished: %v", quote, err)
+			}
+		}
+		if st := Check(broken, 8787); st.Condition != "invalid" {
+			t.Fatalf("%s unfinished: %+v", quote, st)
+		}
+	}
 }

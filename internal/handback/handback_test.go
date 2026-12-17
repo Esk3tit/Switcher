@@ -1047,3 +1047,21 @@ func TestAFailedHandBackForgetsNothingAboutAStoppedSetup(t *testing.T) {
 		t.Fatalf("the file Switcher made is still there: %v", err)
 	}
 }
+
+// A multiline string is not an edit of Switcher's lines, and removing them
+// would not get past it, so the hand-back says what does.
+func TestHandBackNamesAMultilineStringAsItsOwnProblem(t *testing.T) {
+	f := newFixture(t)
+	config := "developer_instructions = '''\nBe brief.\n'''\n" + readText(t, f.codexPath)
+	if err := os.WriteFile(f.codexPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := New(f.dir, f.deps())
+	_, err := m.HandBack(context.Background())
+	if !errors.Is(err, codexcfg.ErrMultilineString) || !strings.Contains(err.Error(), "on one line") || strings.Contains(err.Error(), "remove both") {
+		t.Fatalf("hand-back: %v", err)
+	}
+	if got := readText(t, f.codexPath); got != config {
+		t.Fatalf("changed: %q", got)
+	}
+}

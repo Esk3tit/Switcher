@@ -353,7 +353,9 @@ func TestAnInterruptedUndoIsFinishedByUndo(t *testing.T) {
 				}
 				err := Uninstall(path)
 				codexFault = func(string) error { return nil }
-				if st := Check(path, 8787); err == nil || st.Condition != "pending" || st.PendingOperation != "restore" {
+				// Stopped after it wrote, the undo is done but for its record.
+				if st := Check(path, 8787); err == nil || stage == "journal_prepared" && (st.Condition != "pending" || st.PendingOperation != "restore") ||
+					stage == "config_replaced" && st.Condition != "other_provider" {
 					t.Fatalf("interrupted undo: %v %+v", err, st)
 				}
 				if resume == "undo" {

@@ -113,7 +113,7 @@ func TestAnAdditionToTheEntryUnderAnotherHeaderIsAConflict(t *testing.T) {
 // gets past a refusal. Nothing stays interrupted for good.
 func TestEveryPairOfSwitchersTwoSettingsAfterAStoppedChange(t *testing.T) {
 	const project = "\n[projects.\"/x\"]\ntrust_level = \"trusted\"\n"
-	checks := 0
+	checks, full := 0, fullMatrix()
 	for _, c := range stoppedChanges {
 		both, record := c.stop(t)
 		recorded, target := record.OwnedBlock, record.TargetBlock
@@ -150,7 +150,7 @@ func TestEveryPairOfSwitchersTwoSettingsAfterAStoppedChange(t *testing.T) {
 						// A setting elsewhere changes what a release that did not
 						// record its target can tell, which the entries it wrote
 						// show; the full matrix adds it to every pair.
-						if elsewhere != "" && !fullMatrix && entryName != "recorded entry" && entryName != "new entry" {
+						if elsewhere != "" && !full && entryName != "recorded entry" && entryName != "new entry" {
 							continue
 						}
 						file := strings.Replace(both, record.OwnedLine, selection, 1)

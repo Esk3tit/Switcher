@@ -470,6 +470,8 @@ func (m *Manager) handBackCodex(ctx context.Context, rec *record, checkpoint fun
 			return err
 		}
 		note("codex", "done", "Switcher's entry is gone from Codex's config; Codex uses OpenAI directly.")
+	case status.Condition == "multiline_string":
+		return codexConfigError(codexcfg.ErrMultilineString)
 	case status.Condition == "conflict" || status.Condition == "invalid":
 		return codexConfigError(nil)
 	case undoing:
@@ -533,6 +535,9 @@ func (m *Manager) handBackCodex(ctx context.Context, rec *record, checkpoint fun
 
 // codexConfigError says how to get past a config.toml Switcher cannot edit.
 func codexConfigError(err error) error {
+	if errors.Is(err, codexcfg.ErrMultilineString) {
+		return fmt.Errorf("%w: write that string on one line (with \\n for line breaks) and hand back again, or remove Switcher's settings from config.toml yourself", err)
+	}
 	message := errors.New("Codex's config.toml changed outside Switcher or is invalid; fix it, or remove both of Switcher's settings yourself: the model_provider = \"switcher\" line and the [model_providers.switcher] table")
 	if err != nil {
 		return fmt.Errorf("%w (%w)", message, err)

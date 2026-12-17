@@ -61,11 +61,13 @@ func digest(raw []byte) string {
 func parseLayout(raw []byte) (tomlLayout, error) {
 	var layout tomlLayout
 	layout.firstTable = len(raw)
-	if bytes.Contains(raw, []byte(`"""`)) || bytes.Contains(raw, []byte(`'''`)) {
-		return layout, fmt.Errorf("%w: multiline TOML requires manual configuration", ErrConfigConflict)
-	}
+	// Invalid TOML is reported as such first, an unfinished multiline
+	// string too.
 	if err := validateTOML(raw); err != nil {
 		return layout, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
+	}
+	if bytes.Contains(raw, []byte(`"""`)) || bytes.Contains(raw, []byte(`'''`)) {
+		return layout, fmt.Errorf("%w: %w", ErrConfigConflict, ErrMultilineString)
 	}
 	// The validated TOML is also decoded by Check. Source spans below are
 	// conservative: when a valid TOML form is not unambiguously editable,
@@ -808,14 +810,29 @@ func checkAt(path string, port int) Status {
 		status.Condition, status.Ownership, status.InstallAction = "conflict", "conflict", ""
 		return status
 	}
-	if tracked && j.Phase == "prepared" {
-		status.Condition, status.Ownership, status.InstallAction = "pending", "pending", ""
-		status.PendingOperation = j.Operation
-		return status
-	}
 	raw, exists, err := f.read(f.base, false)
 	if err != nil {
 		status.Condition, status.Ownership, status.InstallAction = "conflict", "conflict", ""
+		return status
+	}
+	if tracked && j.Phase == "prepared" {
+		// The status is what the next command finds once it has settled the
+		// record, which writes nothing: an interrupted change whose two
+		// settings are gone is nothing to resume.
+		s, err := settle(j, raw, exists)
+		if err != nil {
+			status = statusOf(raw, exists, journal{}, false, port)
+			if status.Condition != "invalid" && status.Condition != "multiline_string" {
+				status.Condition, status.Ownership, status.InstallAction, status.RestoreAction = "conflict", "conflict", "", ""
+			}
+			status.PendingOperation = j.Operation
+			return status
+		}
+		if s.state == released {
+			return statusOf(raw, exists, journal{}, false, port)
+		}
+		status.Condition, status.Ownership, status.InstallAction = "pending", "pending", ""
+		status.PendingOperation = j.Operation
 		return status
 	}
 	return statusOf(raw, exists, j, tracked, port)
@@ -830,7 +847,10 @@ func statusOf(raw []byte, exists bool, j journal, tracked bool, port int) Status
 	layout, err := parseLayout(raw)
 	if err != nil {
 		status.Condition, status.InstallAction = "invalid", ""
-		if errors.Is(err, ErrConfigConflict) {
+		switch {
+		case errors.Is(err, ErrMultilineString):
+			status.Condition, status.Ownership = "multiline_string", "conflict"
+		case errors.Is(err, ErrConfigConflict):
 			status.Condition, status.Ownership = "conflict", "conflict"
 		}
 		return status

@@ -132,3 +132,37 @@ func TestCLIDoesNotResumeASetupTheUserTookOut(t *testing.T) {
 		t.Fatalf("afterwards: %+v", got)
 	}
 }
+
+// A multiline string is its own refusal with its own way out; an
+// unfinished one is invalid TOML.
+func TestCLIReportsAMultilineStringOnItsOwn(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	const instructions = "developer_instructions = \"\"\"\nBe brief.\n\"\"\"\n"
+	if err := os.WriteFile(configPath, []byte(instructions), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := &API{Settings: settings.New(t.TempDir()), CodexConfigPath: configPath, Port: 8787}
+	mux := http.NewServeMux()
+	a.Register(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	code, out, errOut := runCLI(t, srv.URL, "setup", "--json")
+	if code != 0 || !strings.Contains(out, `"condition":"multiline_string"`) {
+		t.Fatalf("status: %d %s %s", code, out, errOut)
+	}
+	code, out, errOut = runCLI(t, srv.URL, "setup", "codex", "--json")
+	if code == 0 || !strings.Contains(out+errOut, "has a multiline string") || strings.Contains(out+errOut, "remove both") {
+		t.Fatalf("setup: %d %s %s", code, out, errOut)
+	}
+	if got, _ := os.ReadFile(configPath); string(got) != instructions {
+		t.Fatalf("changed: %q", got)
+	}
+	if err := os.WriteFile(configPath, []byte("developer_instructions = \"\"\"\nBe brief.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut = runCLI(t, srv.URL, "setup", "codex", "--json")
+	if code == 0 || !strings.Contains(out+errOut, "Fix the existing Codex configuration") {
+		t.Fatalf("unfinished string: %d %s %s", code, out, errOut)
+	}
+}

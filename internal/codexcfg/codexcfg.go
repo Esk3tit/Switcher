@@ -27,6 +27,10 @@ var (
 	// has since changed the file, and Switcher is not in it. Only a new setup
 	// adds it.
 	ErrEntryRemoved = errors.New("the Codex configuration changed after an interrupted change and no longer has Switcher in it")
+	// ErrMultilineString means config.toml holds a multiline string (three
+	// quotes), which Switcher does not edit: its lines cannot be told from
+	// the string's. It also counts as ErrConfigConflict.
+	ErrMultilineString = errors.New("Codex's config.toml has a multiline string, which Switcher does not edit")
 )
 
 // Switcher's proxy owns Codex's authentication: it drops whatever
