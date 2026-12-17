@@ -44,12 +44,11 @@ type textSpan struct{ start, end int }
 func (s textSpan) valid() bool { return s.end > s.start }
 
 type tomlLayout struct {
-	selection  textSpan
-	block      textSpan
-	firstTable int
-	selected   string
-	line       string // the selection line as written, with its ending
-	blockPort  int
+	selection textSpan // above every table, so above block
+	block     textSpan
+	selected  string
+	line      string // the selection line as written, with its ending
+	blockPort int
 }
 
 func digest(raw []byte) string {
@@ -59,18 +58,18 @@ func digest(raw []byte) string {
 
 func parseLayout(raw []byte) (tomlLayout, error) {
 	var layout tomlLayout
-	layout.firstTable = len(raw)
 	// Invalid TOML is reported as such first, an unfinished multiline
 	// string too.
-	if err := validateTOML(raw); err != nil {
+	var parsed map[string]any
+	if err := toml.Unmarshal(raw, &parsed); err != nil {
 		return layout, fmt.Errorf("%w: %v", ErrInvalidConfig, err)
 	}
 	if line := tripleQuoteLine(raw); line > 0 {
 		return layout, &TripleQuotesError{Line: line}
 	}
-	// The validated TOML is also decoded by Check. Source spans below are
-	// conservative: when a valid TOML form is not unambiguously editable,
-	// return a conflict instead of rewriting a user's config.
+	// Source spans are conservative: when a valid TOML form is not
+	// unambiguously editable, return a conflict instead of rewriting a
+	// user's config.
 	section := ""
 	for start := 0; start < len(raw); {
 		end := start + bytes.IndexByte(raw[start:], '\n') + 1
@@ -90,9 +89,6 @@ func parseLayout(raw []byte) (tomlLayout, error) {
 			if layout.block.valid() && layout.block.end == len(raw) {
 				layout.block.end = start
 			}
-			if layout.firstTable == len(raw) {
-				layout.firstTable = start
-			}
 			section = strings.Trim(header, "[]")
 			if header == blockHeader {
 				if layout.block.valid() {
@@ -111,10 +107,6 @@ func parseLayout(raw []byte) (tomlLayout, error) {
 			}
 		}
 		start = end
-	}
-	var parsed map[string]any
-	if err := toml.Unmarshal(raw, &parsed); err != nil {
-		return layout, err
 	}
 	layout.selected, _ = parsed["model_provider"].(string)
 	if _, exists := parsed["model_provider"]; exists && !layout.selection.valid() {
@@ -186,39 +178,27 @@ func ownedNewline(j journal) string { return strings.TrimPrefix(j.OwnedLine, pro
 // It is judged in the entry's own line endings: an untracked entry can end
 // its lines differently from the selection line above it.
 func outdated(j journal) bool {
-	newline := "\n"
-	if strings.Contains(j.OwnedBlock, "\r\n") {
-		newline = "\r\n"
-	}
-	return j.OwnedBlock != generatedBlock(j.InstalledPort, newline)
+	return j.OwnedBlock != generatedBlock(j.InstalledPort, eol([]byte(j.OwnedBlock)))
 }
 
 func createInstall(raw []byte, exists bool, port int, path string) ([]byte, journal, error) {
+	newline := eol(raw)
+	if len(raw) > 0 && !bytes.HasSuffix(raw, []byte("\n")) {
+		raw = append(slices.Clone(raw), newline...)
+	}
 	layout, err := parseLayout(raw)
 	if err != nil {
 		return nil, journal{}, err
 	}
-	if layout.block.valid() {
-		return nil, journal{}, fmt.Errorf("%w: an untracked Switcher table already exists", ErrConfigConflict)
-	}
-	newline := eol(raw)
-	if len(raw) > 0 && !bytes.HasSuffix(raw, []byte("\n")) {
-		raw = append(slices.Clone(raw), newline...)
-		if layout, err = parseLayout(raw); err != nil {
-			return nil, journal{}, err
-		}
-	}
-	j := journal{Version: journalVersion, Path: path, Phase: "active", OwnedLine: providerLine + newline,
-		OriginalLine: "", OwnedBlock: generatedBlock(port, newline), InstalledPort: port, CreatedConfig: !exists}
-	out := append([]byte(nil), raw...)
-	if layout.selection.valid() {
-		j.OriginalLine = string(raw[layout.selection.start:layout.selection.end])
-		out = replaceSpan(out, layout.selection, j.OwnedLine)
-	} else {
+	j := journal{Version: journalVersion, Path: path, Operation: "install", OwnedLine: providerLine + newline,
+		OriginalLine: layout.line, OwnedBlock: generatedBlock(port, newline), InstalledPort: port, TargetPort: port, CreatedConfig: !exists}
+	line := j.OwnedLine
+	if !layout.selection.valid() {
 		j.InsertedPrefix = j.OwnedLine + newline
-		out = append([]byte(j.InsertedPrefix), out...)
+		line = j.InsertedPrefix
 	}
-	if len(out) > 0 && !bytes.HasSuffix(out, []byte(newline+newline)) {
+	out := replaceSpan(raw, layout.selection, line)
+	if !bytes.HasSuffix(out, []byte(newline+newline)) {
 		j.BlockSeparator = newline
 	}
 	out = append(out, j.BlockSeparator...)
@@ -248,43 +228,29 @@ func ownedBlockSpan(raw []byte, layout tomlLayout, owned string) (textSpan, erro
 	return textSpan{layout.block.start, layout.block.start + len(owned)}, nil
 }
 
+// updateInstall replaces the entry, and for a reselect the selection, of a
+// settled record.
 func updateInstall(raw []byte, j journal, port int, reselect bool) ([]byte, journal, error) {
 	layout, err := parseLayout(raw)
 	if err != nil {
 		return nil, j, err
 	}
-	blockSpan, err := ownedBlockSpan(raw, layout, j.OwnedBlock)
+	span, err := ownedBlockSpan(raw, layout, j.OwnedBlock)
 	if err != nil {
 		return nil, j, err
 	}
-	j.Operation = "update"
-	if layout.selected != "switcher" || !layout.selection.valid() || string(raw[layout.selection.start:layout.selection.end]) != j.OwnedLine {
-		if !reselect {
-			return nil, j, fmt.Errorf("%w: %w", ErrConfigConflict, ErrSelectionChanged)
-		}
-		if !layout.selection.valid() {
-			return nil, j, fmt.Errorf("%w: cannot reselect without a top-level selection", ErrConfigConflict)
-		}
-		j.Operation = "reselect"
-		j.OriginalLine = string(raw[layout.selection.start:layout.selection.end])
-		j.InsertedPrefix = ""
-		raw = replaceSpan(raw, layout.selection, j.OwnedLine)
-		layout, err = parseLayout(raw)
-		if err != nil {
-			return nil, j, err
-		}
-		blockSpan, err = ownedBlockSpan(raw, layout, j.OwnedBlock)
-		if err != nil {
-			return nil, j, err
-		}
+	j.Operation, j.TargetPort, j.TargetBlock = "update", port, generatedBlock(port, ownedNewline(j))
+	out := replaceSpan(raw, span, j.TargetBlock)
+	switch {
+	case layout.selected == providerID:
+		return out, j, nil
+	case !reselect:
+		return nil, j, fmt.Errorf("%w: %w", ErrConfigConflict, ErrSelectionChanged)
+	case !layout.selection.valid():
+		return nil, j, fmt.Errorf("%w: cannot reselect without a top-level selection", ErrConfigConflict)
 	}
-	newBlock := generatedBlock(port, ownedNewline(j))
-	out := replaceSpan(raw, blockSpan, newBlock)
-	j.TargetBlock, j.TargetPort = newBlock, port
-	if err := validateTOML(out); err != nil {
-		return nil, j, err
-	}
-	return out, j, nil
+	j.Operation, j.OriginalLine, j.InsertedPrefix = "reselect", layout.line, ""
+	return replaceSpan(out, layout.selection, j.OwnedLine), j, nil
 }
 
 func restoreInstall(raw []byte, j journal) ([]byte, error) {
@@ -306,28 +272,21 @@ func restoreInstall(raw []byte, j journal) ([]byte, error) {
 		}
 	}
 	out := replaceSpan(raw, textSpan{start, span.end}, "")
-	layout, err = parseLayout(out)
-	if err != nil {
-		return nil, err
-	}
-	if layout.selected == "switcher" {
-		if !layout.selection.valid() || string(out[layout.selection.start:layout.selection.end]) != j.OwnedLine {
+	if layout.selected == providerID {
+		if layout.line != j.OwnedLine {
 			return nil, fmt.Errorf("%w: Switcher selection line changed", ErrConfigConflict)
 		}
+		selection, original := layout.selection, j.OriginalLine
 		if j.InsertedPrefix != "" {
-			span := layout.selection
 			blank := strings.TrimPrefix(j.InsertedPrefix, j.OwnedLine)
-			if bytes.HasPrefix(out[span.end:], []byte(blank)) {
-				span.end += len(blank)
+			if bytes.HasPrefix(out[selection.end:], []byte(blank)) {
+				selection.end += len(blank)
 			}
-			out = replaceSpan(out, span, "")
-		} else {
-			original := j.OriginalLine
-			if original != "" && !strings.HasSuffix(original, "\n") {
-				original += ownedNewline(j)
-			}
-			out = replaceSpan(out, layout.selection, original)
+			original = ""
+		} else if original != "" && !strings.HasSuffix(original, "\n") {
+			original += ownedNewline(j)
 		}
+		out = replaceSpan(out, selection, original)
 	}
 	if err := validateTOML(out); err != nil {
 		return nil, err
@@ -335,28 +294,23 @@ func restoreInstall(raw []byte, j journal) ([]byte, error) {
 	return out, nil
 }
 
+// knownLegacy is the record an untracked entry would have, if a Switcher
+// wrote it.
 func knownLegacy(raw []byte, layout tomlLayout) (journal, bool) {
 	if !layout.block.valid() || layout.blockPort <= 0 {
 		return journal{}, false
 	}
-	for _, owned := range append(knownBlocks(layout.blockPort, "\n"), knownBlocks(layout.blockPort, "\r\n")...) {
-		newline := "\n"
-		if strings.HasSuffix(owned, "\r\n") {
-			newline = "\r\n"
-		}
-		if !bytes.HasPrefix(raw[layout.block.start:layout.block.end], []byte(owned)) ||
-			!onlyComments(raw[layout.block.start+len(owned):layout.block.end]) {
-			continue
-		}
-		ownedLine := providerLine + newline
-		if layout.selected == "switcher" && layout.selection.valid() {
-			line := string(raw[layout.selection.start:layout.selection.end])
-			if line == providerLine+"\n" || line == providerLine+"\r\n" {
-				ownedLine = line
+	for _, newline := range []string{"\n", "\r\n"} {
+		for _, owned := range knownBlocks(layout.blockPort, newline) {
+			if _, err := ownedBlockSpan(raw, layout, owned); err != nil {
+				continue
 			}
+			j := journal{Version: journalVersion, OwnedLine: providerLine + newline, OwnedBlock: owned, InstalledPort: layout.blockPort}
+			if layout.line == providerLine+"\n" || layout.line == providerLine+"\r\n" {
+				j.OwnedLine = layout.line
+			}
+			return j, true
 		}
-		return journal{Version: journalVersion, OwnedLine: ownedLine, OwnedBlock: owned,
-			InstalledPort: layout.blockPort}, true
 	}
 	return journal{}, false
 }
@@ -480,7 +434,6 @@ const (
 type settlement struct {
 	journal             // without the interrupted operation
 	state   recordState // of the entry in the file
-	pending bool        // the record still names an interrupted operation
 	moved   bool        // the user has chosen something else since it stopped
 }
 
@@ -499,24 +452,27 @@ func (src snapshot) settle() (settlement, error) {
 	if j.Phase == "" {
 		return settlement{journal: j}, nil
 	}
-	s := settlement{journal: j, state: owned, pending: j.Phase == "prepared"}
+	pending := j.Phase == "prepared"
+	over := settlement{journal: journal{Path: j.Path}, state: released}
 	now := expectedFile{digest(raw), exists}
-	untouched := s.pending && now == expectedFile{j.SourceDigest, j.SourceExists}
-	written := s.pending && now == expectedFile{j.TargetDigest, j.TargetExists}
+	untouched := pending && now == expectedFile{j.SourceDigest, j.SourceExists}
+	written := pending && now == expectedFile{j.TargetDigest, j.TargetExists}
 	if untouched && j.Operation == "install" || written && j.Operation == "restore" {
-		return settlement{state: released}, nil
+		return over, nil
 	}
 	layout, err := parseLayout(raw)
 	if err != nil {
 		return settlement{}, err
 	}
 	if entryGone(layout, j) {
-		return settlement{state: released, moved: s.pending && leftBehind(j, exists, layout)}, nil
+		over.moved = pending && leftBehind(j, exists, layout)
+		return over, nil
 	}
-	if layout.selected == providerID && string(raw[layout.selection.start:layout.selection.end]) != j.OwnedLine {
+	if layout.selected == providerID && layout.line != j.OwnedLine {
 		return settlement{}, fmt.Errorf("%w: owned provider selection line was edited", ErrConfigConflict)
 	}
-	if !s.pending {
+	s := settlement{journal: j, state: owned}
+	if !pending {
 		return s, nil
 	}
 	for _, entry := range writtenEntries(raw, layout, j) {
@@ -587,8 +543,8 @@ var codexFault = func(string) error { return nil }
 // execute takes a fresh snapshot under the lock. An offer is never a
 // precondition for a write, nor does the caller supply the planned bytes.
 func execute(path string, port int, op operation) error {
-	if op.connects() && (port < 1 || port > 65535) {
-		return fmt.Errorf("invalid listener port")
+	if err := op.checkPort(port); err != nil {
+		return err
 	}
 	f, err := openConfigFiles(path, op.connects(), true)
 	if !op.connects() && errors.Is(err, os.ErrNotExist) {
@@ -626,14 +582,14 @@ func (change editPlan) commit(f *configFiles, src snapshot) error {
 			return err
 		}
 	}
-	if change.legacy {
-		return f.replace(f.base, change.target.raw, expectedFile{digest(src.raw), true})
-	}
 	switch {
 	case change.prepared.Phase != "":
 		if err := commitFile(f, change.prepared, change.target.raw); err != nil {
 			return err
 		}
+	case !bytes.Equal(src.raw, change.target.raw):
+		// Removing an older entry: no record to keep or clear.
+		return f.replace(f.base, change.target.raw, expectedFile{digest(src.raw), src.exists})
 	case src.j == change.target.j:
 		return nil
 	default:
@@ -664,28 +620,29 @@ func commitFile(f *configFiles, j journal, target []byte) error {
 	if err := codexFault("journal_prepared"); err != nil {
 		return err
 	}
-	current, present, err := f.read(f.base, false)
-	if err != nil || present != j.SourceExists || digest(current) != j.SourceDigest {
+	source := expectedFile{j.SourceDigest, j.SourceExists}
+	if !f.holds(f.base, source) {
 		return fmt.Errorf("%w: config changed before write", ErrConfigConflict)
 	}
 	if err := codexFault("before_config_replace"); err != nil {
 		return err
 	}
-	current, present, err = f.read(f.base, false)
-	if err != nil || present != j.SourceExists || digest(current) != j.SourceDigest {
+	if !f.holds(f.base, source) {
 		return fmt.Errorf("%w: config changed before rename", ErrConfigConflict)
 	}
-	if !j.TargetExists {
-		if err = f.remove(f.base, expectedFile{j.SourceDigest, j.SourceExists}); err != nil {
-			return err
-		}
-	} else if err = f.replace(f.base, target, expectedFile{j.SourceDigest, j.SourceExists}); err != nil {
+	var err error
+	if j.TargetExists {
+		err = f.replace(f.base, target, source)
+	} else {
+		err = f.remove(f.base, source)
+	}
+	if err != nil {
 		return err
 	}
 	if err := codexFault("config_replaced"); err != nil {
 		return err
 	}
-	if saved, present, err := f.read(f.base, false); err != nil || present != j.TargetExists || digest(saved) != j.TargetDigest {
+	if !f.holds(f.base, expectedFile{j.TargetDigest, j.TargetExists}) {
 		return fmt.Errorf("%w: config changed after write", ErrConfigConflict)
 	}
 	return nil

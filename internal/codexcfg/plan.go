@@ -16,6 +16,14 @@ const (
 
 func (op operation) connects() bool { return op == install || op == reselect }
 
+// checkPort refuses a port Switcher cannot listen on; undoing needs none.
+func (op operation) checkPort(port int) error {
+	if op.connects() && (port < 1 || port > 65535) {
+		return fmt.Errorf("invalid listener port")
+	}
+	return nil
+}
+
 type snapshot struct {
 	raw    []byte
 	exists bool
@@ -25,94 +33,78 @@ type snapshot struct {
 // A stop is a deliberate record-only change followed by an error. A
 // refusal, in contrast, returns no plan and commits nothing.
 type editPlan struct {
-	target         snapshot
-	prepared       journal
-	backup, legacy bool
-	stop           error
+	target   snapshot
+	prepared journal // of an edit the record tracks, until it is finished
+	backup   bool
+	stop     error
 }
 
 // plan is pure. Both Check and the locked command use it, including the
 // verification of generated TOML and the size of the durable record.
 func plan(src snapshot, op operation, port int) (editPlan, error) {
+	if err := op.checkPort(port); err != nil {
+		return editPlan{}, err
+	}
 	s, err := src.settle()
 	if err != nil {
 		return editPlan{}, err
 	}
-	target := src
-	if s.state == released {
-		target.j = journal{Path: src.j.Path}
-	}
-	if op.connects() {
-		if port < 1 || port > 65535 {
-			return editPlan{}, fmt.Errorf("invalid listener port")
-		}
-		if s.moved {
-			stop := ErrEntryRemoved
-			if s.state == owned {
-				target.j, stop = s.journal, ErrSelectionChanged
-			}
-			return editPlan{target: target, stop: fmt.Errorf("%w: %w", ErrConfigConflict, stop)}, nil
-		}
+	// Nothing to edit: at most the record is settled.
+	settled := editPlan{target: snapshot{src.raw, src.exists, s.journal}}
+	switch {
+	case op.connects() && s.moved:
+		stop := ErrEntryRemoved
 		if s.state == owned {
-			out, next, err := updateInstall(src.raw, s.journal, port, op == reselect)
-			if err != nil {
-				return editPlan{}, err
-			}
-			if bytes.Equal(out, src.raw) {
-				target.j = s.journal
-				if s.pending {
-					if _, err := encodeJournal(target.j); err != nil {
-						return editPlan{}, err
-					}
-				}
-				return editPlan{target: target}, nil
-			}
-			return src.transaction(out, next)
+			stop = ErrSelectionChanged
 		}
-	} else {
-		switch s.state {
-		case released:
-			return editPlan{target: target}, nil
-		case owned:
-			j := s.journal
-			out, err := restoreInstall(src.raw, j)
-			if err != nil {
-				return editPlan{}, err
-			}
-			j.Operation, j.TargetPort = "restore", j.InstalledPort
-			return src.transaction(out, j)
+		settled.stop = fmt.Errorf("%w: %w", ErrConfigConflict, stop)
+		return settled, nil
+	case op.connects() && s.state == owned:
+		out, j, err := updateInstall(src.raw, s.journal, port, op == reselect)
+		if err != nil {
+			return editPlan{}, err
 		}
+		if bytes.Equal(out, src.raw) {
+			return settled, nil
+		}
+		return src.transaction(out, j)
+	case s.state == owned:
+		out, err := restoreInstall(src.raw, s.journal)
+		if err != nil {
+			return editPlan{}, err
+		}
+		j := s.journal
+		j.Operation, j.TargetPort = "restore", j.InstalledPort
+		return src.transaction(out, j)
+	case !op.connects() && s.state == released:
+		return settled, nil
 	}
 
+	// No record names an entry, so one in the file is an older Switcher's
+	// or not Switcher's at all.
 	layout, err := parseLayout(src.raw)
 	if err != nil {
 		return editPlan{}, err
 	}
-	if !layout.block.valid() {
-		if op.connects() {
-			out, j, err := createInstall(src.raw, src.exists, port, src.j.Path)
-			if err != nil {
-				return editPlan{}, err
-			}
-			j.Operation, j.TargetPort = "install", port
-			return src.transaction(out, j)
-		}
-		if layout.selected == providerID {
-			return editPlan{}, ErrLegacyOwnershipUnknown
-		}
-		return editPlan{target: target}, nil
-	}
 	legacy, known := knownLegacy(src.raw, layout)
-	if !known {
-		if op.connects() {
-			return editPlan{}, fmt.Errorf("%w: Switcher provider ID is already in use", ErrConfigConflict)
+	switch {
+	case !layout.block.valid() && op.connects():
+		out, j, err := createInstall(src.raw, src.exists, port, src.j.Path)
+		if err != nil {
+			return editPlan{}, err
 		}
+		return src.transaction(out, j)
+	case !layout.block.valid() && layout.selected != providerID:
+		return settled, nil
+	case !layout.block.valid():
+		return editPlan{}, ErrLegacyOwnershipUnknown
+	case !known && op.connects():
+		return editPlan{}, fmt.Errorf("%w: Switcher provider ID is already in use", ErrConfigConflict)
+	case !known:
 		return editPlan{}, fmt.Errorf("%w: untracked Switcher table changed", ErrConfigConflict)
-	}
-	if op.connects() && layout.selected == providerID && !outdated(legacy) && layout.line == legacy.OwnedLine && legacy.InstalledPort == port {
-		return editPlan{target: target}, nil
-	}
-	if op != removeLegacy {
+	case op.connects() && layout.line == legacy.OwnedLine && legacy.InstalledPort == port && !outdated(legacy):
+		return settled, nil
+	case op != removeLegacy:
 		return editPlan{}, ErrLegacyOwnershipUnknown
 	}
 	out, err := restoreInstall(src.raw, legacy)
@@ -122,8 +114,8 @@ func plan(src snapshot, op operation, port int) (editPlan, error) {
 	if err := verifyEdit(src.raw, out, legacy.OriginalLine, 0); err != nil {
 		return editPlan{}, err
 	}
-	target.raw = out
-	return editPlan{target: target, backup: true, legacy: true}, nil
+	settled.target.raw, settled.backup = out, true
+	return settled, nil
 }
 
 func (src snapshot) transaction(out []byte, j journal) (editPlan, error) {

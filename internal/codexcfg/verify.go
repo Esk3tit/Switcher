@@ -35,8 +35,7 @@ func verifyEdit(before, after []byte, original string, port int) error {
 		return err
 	}
 
-	line := string(before[oldLayout.selection.start:oldLayout.selection.end])
-	newLine := string(after[newLayout.selection.start:newLayout.selection.end])
+	line, newLine := oldLayout.line, newLayout.line
 	provider, asWritten := wasProvider, isEntry == nil
 	switch {
 	case port != 0:

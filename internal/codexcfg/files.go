@@ -156,6 +156,12 @@ func (f *configFiles) read(name string, private bool) ([]byte, bool, error) {
 	return raw, true, checkSize(raw)
 }
 
+// holds reports that the file is still the expected one.
+func (f *configFiles) holds(name string, want expectedFile) bool {
+	raw, exists, err := f.read(name, name != f.base)
+	return err == nil && want == expectedFile{digest(raw), exists}
+}
+
 func (f *configFiles) temp(data []byte) (string, error) {
 	var random [12]byte
 	if _, err := rand.Read(random[:]); err != nil {
@@ -203,11 +209,8 @@ func (f *configFiles) replace(name string, data []byte, expected ...expectedFile
 			return err
 		}
 	}
-	if len(expected) > 0 {
-		current, present, err := f.read(name, name != f.base)
-		if err != nil || present != expected[0].exists || digest(current) != expected[0].digest {
-			return fmt.Errorf("%w: %s changed before rename", ErrConfigConflict, name)
-		}
+	if len(expected) > 0 && !f.holds(name, expected[0]) {
+		return fmt.Errorf("%w: %s changed before rename", ErrConfigConflict, name)
 	}
 	if err := unix.Renameat(f.dir, tmp, f.dir, name); err != nil {
 		return err
@@ -230,8 +233,7 @@ func (f *configFiles) remove(name string, expected ...expectedFile) error {
 		if err := codexFault("before_unlink"); err != nil {
 			return err
 		}
-		current, present, err := f.read(name, name != f.base)
-		if err != nil || !present || digest(current) != expected[0].digest {
+		if !f.holds(name, expected[0]) {
 			return fmt.Errorf("%w: %s changed before unlink", ErrConfigConflict, name)
 		}
 	}
