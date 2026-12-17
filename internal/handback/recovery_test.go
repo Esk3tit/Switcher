@@ -559,13 +559,14 @@ func TestRecoveryRequiresLoginDigest(t *testing.T) {
 
 func TestMovedProfileStopsRollback(t *testing.T) {
 	for _, tc := range []struct {
-		name                  string
-		entry, login, replace bool
+		name                         string
+		entry, login, replace, adopt bool
 	}{
-		{"both", true, true, false},
-		{"entry only", true, false, false},
-		{"login only", false, true, false},
-		{"replaced by file", true, true, true},
+		{"both", true, true, false, false},
+		{"entry only", true, false, false, false},
+		{"login only", false, true, false, false},
+		{"replaced by file", true, true, true, false},
+		{"during adoption", true, true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, m, _ := rotateLoginDuringRestore(t)
@@ -579,13 +580,18 @@ func TestMovedProfileStopsRollback(t *testing.T) {
 			}
 			dir := filepath.Dir(f.codexPath)
 			dest := filepath.Join(t.TempDir(), "moved")
-			f.desktop.onRestore = func() {
+			move := func() {
 				if err := os.Rename(dir, dest); err != nil {
 					t.Fatal(err)
 				}
 				if tc.replace {
 					writeTestFile(t, dir, "replacement")
 				}
+			}
+			if tc.adopt {
+				f.accounts.onAdopt = move
+			} else {
+				f.desktop.onRestore = move
 			}
 			f.desktop.restoreErr = errors.New("restore failed")
 			st, err := m.HandBack(t.Context())
@@ -674,21 +680,5 @@ func TestSetUpPreservesConcurrentLogin(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestProfileMovedDuringRollbackReclaim(t *testing.T) {
-	f, m, _ := rotateLoginDuringRestore(t)
-	dir := filepath.Dir(f.codexPath)
-	f.accounts.onAdopt = func() {
-		if err := os.Rename(dir, dir+"-moved"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	f.desktop.restoreErr = errors.New("restore failed")
-	st, err := m.HandBack(t.Context())
-	rec := New(f.dir, f.deps()).current()
-	if err == nil || !st.HandedBack || rec == nil || rec.CodexLogin == "" || rec.CodexLoginDigest == "" || !strings.Contains(stepText(st), loginWarning) {
-		t.Error("lost the login claim during reclaim")
 	}
 }

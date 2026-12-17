@@ -144,9 +144,9 @@ It does not edit the file or test the native CLI.
   the reconnect result and any setup offer. If it says Codex is signed
   out, sign in again or use `switcher setup codex`. If a concurrent
   login prevented cleanup, the error names the private copy Switcher
-  kept. Preserve both files until you identify them. A `warning` means a step
-  failed after hand-back turned off. An error with `handback.handed_back`
-  true means accounts remain stopped.
+  kept. Preserve both files until you identify them. A `warning` means
+  a step failed after hand-back turned off. An error with
+  `handback.handed_back` true means accounts remain stopped.
 - A recorded path must match exactly. A missing directory at that same
   path allows reversal without creating it. A 1.1.0 record has no path.
   Reversal leaves Codex's login and configuration alone. If a warning

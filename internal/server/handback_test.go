@@ -207,10 +207,10 @@ func TestHandbackSignedOutNotice(t *testing.T) {
 	mux := http.NewServeMux()
 	api.registerHandbackRoutes(mux)
 	w := phoneRequest(mux, "POST", "/api/handback", "127.0.0.1:5000", map[string]bool{"enabled": false})
-	var result struct{ Notice string }
 	if _, err := os.Stat(codexcfg.AuthPath(config)); !os.IsNotExist(err) {
 		t.Fatal("login remains")
 	}
+	var result struct{ Notice string }
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || !strings.Contains(result.Notice, "Codex is signed out: sign it in again or set it up with Switcher.") {
 		t.Error("signed out without a notice")
 	}

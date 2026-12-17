@@ -105,10 +105,14 @@ func (f *configFiles) requireFileStorage() error {
 	return nil
 }
 
+const maxAuthSize = 1 << 20
+
+var errAuthTooLarge = errors.New("Codex auth.json is too large")
+
 func (f *configFiles) authFile() ([]byte, bool, error) {
 	raw, exists, err := f.read("auth.json", false)
-	if err == nil && len(raw) > 1<<20 {
-		return nil, false, errors.New("Codex auth.json is too large")
+	if err == nil && len(raw) > maxAuthSize {
+		return nil, false, errAuthTooLarge
 	}
 	return raw, exists, err
 }
@@ -168,6 +172,9 @@ var ErrNoCodex = errors.New("Codex has not run on this computer")
 
 // ErrLoginWriteUncertain means the failed write could not be cleaned up.
 var ErrLoginWriteUncertain = errors.New("the incomplete Codex login could not be removed")
+
+// ErrLoginKept names a file that could not safely be put back or removed.
+var ErrLoginKept = errors.New("Switcher kept a Codex login at")
 
 // HasRun reports whether Codex has run here: its directory exists.
 func HasRun(configPath string) bool {
@@ -239,39 +246,33 @@ func (f *configFiles) failedLoginWrite(cause error, created *os.File) error {
 	return cause
 }
 
-// ErrLoginKept names a file that could not safely be put back or removed.
-var ErrLoginKept = errors.New("Switcher kept a Codex login at")
-
 // Move the name first. A writer replacing auth.json while we check the
 // captured file must never have its new login unlinked or overwritten.
 func (f *configFiles) removeLogin(matches func(*os.File) (bool, error)) error {
 	var st unix.Stat_t
-	if err := unix.Fstatat(f.dir, "auth.json", &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		if errors.Is(err, unix.ENOENT) {
-			return nil
-		}
-		return err
-	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != os.Getuid() {
+	err := unix.Fstatat(f.dir, "auth.json", &st, unix.AT_SYMLINK_NOFOLLOW)
+	if err == nil && (st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != os.Getuid()) {
 		return errors.New("expected a user-owned regular auth.json")
 	}
 	aside := "auth.json.switcher-kept-" + rand.Text()
-	if err := unix.Renameat(f.dir, "auth.json", f.dir, aside); err != nil {
-		if errors.Is(err, unix.ENOENT) {
-			return nil
-		}
+	if err == nil {
+		err = unix.Renameat(f.dir, "auth.json", f.dir, aside)
+	}
+	if errors.Is(err, unix.ENOENT) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	fd, err := unix.Openat(f.dir, aside, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	var file *os.File
+	var file *os.File // set only once checked, as keptLogin makes it private
 	var match bool
+	fd, err := unix.Openat(f.dir, aside, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err == nil {
-		file = os.NewFile(uintptr(fd), aside)
-		defer file.Close()
+		opened := os.NewFile(uintptr(fd), aside)
+		defer opened.Close()
 		if err = f.checkFile(fd, false); err == nil {
+			file = opened
 			match, err = matches(file)
-		} else {
-			file = nil
 		}
 	}
 	// Link, never rename back: a newer login wins the original name.
@@ -310,9 +311,9 @@ func RemoveLoginIfUnchanged(configPath, written string) error {
 		return err
 	}
 	return files.removeLogin(func(file *os.File) (bool, error) {
-		raw, err := io.ReadAll(io.LimitReader(file, 1<<20+1))
-		if len(raw) > 1<<20 {
-			return false, errors.New("Codex auth.json is too large")
+		raw, err := io.ReadAll(io.LimitReader(file, maxAuthSize+1))
+		if len(raw) > maxAuthSize {
+			return false, errAuthTooLarge
 		}
 		return digest(raw) == written, err
 	})
