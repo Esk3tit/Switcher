@@ -146,9 +146,6 @@ func TestCodexMessagesStateFactsOnly(t *testing.T) {
 			}
 		}
 	}
-	// The table's offers come from the status and are the one place that
-	// names commands.
-	offers := regexp.MustCompile(`(?m)offers: .*$`)
 	commands := [][]string{
 		{"setup"}, {"setup", "codex"}, {"setup", "codex", "--undo"},
 		{"setup", "codex", "--reselect"}, {"setup", "codex", "--remove-legacy"},
@@ -168,7 +165,7 @@ func TestCodexMessagesStateFactsOnly(t *testing.T) {
 				if command[0] == "setup" && len(command) == 1 {
 					for _, line := range strings.Split(out, "\n") {
 						if strings.HasPrefix(line, "Codex CLI") {
-							check(t, "the status table", offers.ReplaceAllString(line, ""))
+							check(t, "the status table", line)
 						}
 					}
 				} else {

@@ -69,7 +69,7 @@ func recorder(t *testing.T) (string, func() []string) {
 		case "POST /api/claude/sync":
 			io.WriteString(w, `{"status":"ok","detail":"Added 3 session pointers."}`)
 		case "POST /api/cli-setup/codex/reselect":
-			io.WriteString(w, `{"codex":{"condition":"ready","provider":"switcher","expected_url":"http://127.0.0.1:8787/codex/v1"}}`)
+			io.WriteString(w, `{"codex":{"condition":"ready","provider":"switcher","provider_known":true,"base_url":"http://127.0.0.1:8787/codex/v1","expected_url":"http://127.0.0.1:8787/codex/v1"}}`)
 		default:
 			http.NotFound(w, r)
 		}

@@ -439,7 +439,7 @@ func (m *Manager) handBackCodex(ctx context.Context, rec *record, checkpoint fun
 	undoing := c.Check().PendingOperation == "restore"
 	status, err := c.Recover()
 	if err != nil {
-		return codexConfigError(err)
+		return codexConfigError(err, c.Check())
 	}
 	// Only a Codex that used Switcher is pointed at it again afterwards; an
 	// entry the user had switched away from is just removed.
@@ -471,11 +471,11 @@ func (m *Manager) handBackCodex(ctx context.Context, rec *record, checkpoint fun
 		}
 		note("codex", "done", "The older Switcher entry is gone. "+codexcfg.Selection(c.Check()))
 	case status.Condition == "triple_quotes":
-		return codexConfigError(&codexcfg.TripleQuotesError{Line: status.Line})
+		return codexConfigError(&codexcfg.TripleQuotesError{Line: status.Line}, status)
 	case status.Condition == "invalid":
-		return codexConfigError(codexcfg.ErrInvalidConfig)
+		return codexConfigError(codexcfg.ErrInvalidConfig, status)
 	case status.Condition == "conflict":
-		return codexConfigError(codexcfg.ErrConfigConflict)
+		return codexConfigError(codexcfg.ErrConfigConflict, status)
 	case undoing:
 		note("codex", "done", "Switcher's entry is gone. "+codexcfg.Selection(status))
 	case rec.CodexConfig != "":
@@ -535,8 +535,6 @@ func (m *Manager) handBackCodex(ctx context.Context, rec *record, checkpoint fun
 	return nil
 }
 
-// codexConfigError says what kept Codex's config.toml as it is, as facts;
-// what can be done next is the Codex status's to offer.
 // notHandedBack is a failed hand-back: the tool, what went wrong, and that
 // nothing was handed back.
 type notHandedBack struct {
@@ -550,15 +548,19 @@ func (e *notHandedBack) Error() string {
 
 func (e *notHandedBack) Unwrap() error { return e.err }
 
-func codexConfigError(err error) error {
-	return &codexError{err}
+// codexConfigError is a refused Codex change in the words the server uses
+// too (codexcfg.Explain): what happened, its cause, and what config.toml
+// selects as read back. The error itself stays wrapped.
+func codexConfigError(err error, status codexcfg.Status) error {
+	return &codexError{err, status}
 }
 
-type codexError struct{ err error }
-
-func (e *codexError) Error() string {
-	return codexcfg.Describe(e.err) + " Check Codex status for what Switcher can do."
+type codexError struct {
+	err    error
+	status codexcfg.Status
 }
+
+func (e *codexError) Error() string { return codexcfg.Explain(e.err, e.status) }
 
 func (e *codexError) Unwrap() error { return e.err }
 
@@ -662,7 +664,7 @@ func (m *Manager) setUp(ctx context.Context) ([]string, error) {
 	}
 	if rec.CodexConfig != "" && m.deps.Codex != nil {
 		if err := m.deps.Codex.Install(); err != nil {
-			failure("codex", "Codex was not pointed at Switcher", codexConfigError(err))
+			failure("codex", "Codex was not pointed at Switcher", codexConfigError(err, m.deps.Codex.Check()))
 		} else {
 			note("codex", "done", codexcfg.Selection(m.deps.Codex.Check()))
 		}

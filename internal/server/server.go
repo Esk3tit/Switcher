@@ -256,8 +256,16 @@ type cliSetupConfig struct {
 	Outdated bool `json:"outdated,omitempty"`
 	// Provider: the model_provider config.toml selects, read from the file.
 	Provider string `json:"provider,omitempty"`
+	// ProviderKnown: the file parsed, so Provider is what it selects (empty:
+	// no model_provider line). False: the selection is unknown.
+	ProviderKnown bool `json:"provider_known,omitempty"`
+	// BaseURL: the base_url of the file's [model_providers.switcher] table.
+	BaseURL string `json:"base_url,omitempty"`
 	// Line: for triple_quotes, the line with three quote marks in a row.
 	Line int `json:"line,omitempty"`
+	// HandedBack: Switcher is handed back, so it offers and does no
+	// pointing Codex at itself; hand-back's own way back does that.
+	HandedBack bool `json:"handed_back,omitempty"`
 }
 
 type cliSetupAccounts struct {
@@ -287,7 +295,7 @@ func (a *API) handleCLISetup(w http.ResponseWriter, r *http.Request) {
 	if !loopbackOnly(w, r) {
 		return
 	}
-	codex := codexcfg.Check(a.cliSetupPath(), a.cliSetupPort())
+	codex := a.codexStatus()
 	counts := map[string]int{}
 	accountsKnown := false
 	if a.Store != nil {
@@ -315,7 +323,8 @@ func (a *API) handleCLISetup(w http.ResponseWriter, r *http.Request) {
 				Condition: codex.Condition, Scope: "inspected_user_file", ExpectedURL: codex.ExpectedURL,
 				Ownership: codex.Ownership, InstallAction: codex.InstallAction,
 				RestoreAction: codex.RestoreAction, PendingOperation: codex.PendingOperation,
-				Outdated: codex.Outdated, Provider: codex.Provider, Line: codex.Line,
+				Outdated: codex.Outdated, Provider: codex.Provider, ProviderKnown: codex.ProviderKnown,
+				BaseURL: codex.BaseURL, Line: codex.Line, HandedBack: a.codexConnectRefused() != nil,
 			}
 			client.Verification = a.codexProbeStatus()
 		}
@@ -352,11 +361,15 @@ func (a *API) handleCLISetupInstall(w http.ResponseWriter, r *http.Request) {
 	if !loopbackOnly(w, r) {
 		return
 	}
+	if err := a.codexConnectRefused(); err != nil {
+		a.writeCodexSetupError(w, err)
+		return
+	}
 	if err := codexcfg.InstallAt(a.cliSetupPath(), a.cliSetupPort()); err != nil {
 		a.writeCodexSetupError(w, err)
 		return
 	}
-	status := codexcfg.Check(a.cliSetupPath(), a.cliSetupPort())
+	status := a.codexStatus()
 	if status.Condition != "ready" {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "Codex configuration did not verify", "codex": status})
 		return
@@ -364,20 +377,38 @@ func (a *API) handleCLISetupInstall(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"codex": status})
 }
 
+// codexConnectRefused is the one place that decides whether this Switcher
+// may point Codex at itself: not while it is handed back. The status offers
+// nothing it refuses, and the routes refuse it. Hand-back's own way back
+// points Codex at Switcher through hand-back, not through these routes.
+func (a *API) codexConnectRefused() error {
+	if a.handedBack() {
+		return codexcfg.ErrHandedBack
+	}
+	return nil
+}
+
+// codexStatus is Codex's status with only what this Switcher will do
+// offered.
+func (a *API) codexStatus() codexcfg.Status {
+	status := codexcfg.Check(a.cliSetupPath(), a.cliSetupPort())
+	if a.codexConnectRefused() != nil {
+		status.InstallAction = ""
+	}
+	return status
+}
+
 // writeCodexSetupError says what happened and what config.toml now
-// selects. What can be done next is the status's to offer, so the message
-// names no command or action.
+// selects, through the formatter hand-back shares. What can be done next is
+// the status's to offer, so the message names no command or action.
 func (a *API) writeCodexSetupError(w http.ResponseWriter, err error) {
-	code, message := http.StatusInternalServerError, codexcfg.Describe(err)
+	code := http.StatusInternalServerError
 	if errors.Is(err, codexcfg.ErrConfigConflict) || errors.Is(err, codexcfg.ErrInvalidConfig) ||
 		errors.Is(err, codexcfg.ErrSelectionChanged) || errors.Is(err, codexcfg.ErrEntryRemoved) ||
-		errors.Is(err, codexcfg.ErrLegacyOwnershipUnknown) {
+		errors.Is(err, codexcfg.ErrLegacyOwnershipUnknown) || errors.Is(err, codexcfg.ErrHandedBack) {
 		code = http.StatusConflict
 	}
-	if selection := codexcfg.Selection(codexcfg.Check(a.cliSetupPath(), a.cliSetupPort())); selection != "" {
-		message += " " + selection
-	}
-	writeJSON(w, code, map[string]string{"error": message + " Check Codex status for what Switcher can do."})
+	writeJSON(w, code, map[string]string{"error": codexcfg.Explain(err, codexcfg.Check(a.cliSetupPath(), a.cliSetupPort()))})
 }
 
 func (a *API) codexSetupResult(w http.ResponseWriter, err error) {
@@ -385,11 +416,15 @@ func (a *API) codexSetupResult(w http.ResponseWriter, err error) {
 		a.writeCodexSetupError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"codex": codexcfg.Check(a.cliSetupPath(), a.cliSetupPort())})
+	writeJSON(w, http.StatusOK, map[string]any{"codex": a.codexStatus()})
 }
 
 func (a *API) handleCLISetupReselect(w http.ResponseWriter, r *http.Request) {
 	if !loopbackOnly(w, r) {
+		return
+	}
+	if err := a.codexConnectRefused(); err != nil {
+		a.writeCodexSetupError(w, err)
 		return
 	}
 	a.codexSetupResult(w, codexcfg.ReselectAt(a.cliSetupPath(), a.cliSetupPort()))

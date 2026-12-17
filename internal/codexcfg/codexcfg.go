@@ -33,6 +33,9 @@ var (
 	// Switcher does not edit such a file, since it cannot tell its own lines
 	// from a multiline string's. A *TripleQuotesError says on which line; it
 	// also counts as ErrConfigConflict.
+	// ErrHandedBack: Switcher is handed back, so it does not point Codex at
+	// itself; hand-back's own way back does that.
+	ErrHandedBack   = errors.New("Switcher is handed back")
 	ErrTripleQuotes = errors.New("Codex's config.toml has three quote marks in a row")
 )
 
@@ -111,6 +114,13 @@ type Status struct {
 	// file; empty when it has none (Codex then uses OpenAI) or cannot be
 	// read.
 	Provider string `json:"provider,omitempty"`
+	// ProviderKnown says the whole file parsed, so Provider is what it
+	// selects; false means it could not be read as TOML and the selection
+	// is unknown, which is not the same as no model_provider line.
+	ProviderKnown bool `json:"provider_known,omitempty"`
+	// BaseURL is the base_url of the [model_providers.switcher] table in the
+	// file, when the file has one.
+	BaseURL string `json:"base_url,omitempty"`
 	// Line is, for condition triple_quotes, the line where three quote marks
 	// in a row first appear.
 	Line int `json:"line,omitempty"`
@@ -129,12 +139,23 @@ func (e *TripleQuotesError) Is(target error) bool {
 
 // Describe says what a refused setup, undo or reselect means, as facts:
 // what happened and what config.toml holds. It never says what to do next;
-// that is the status's to offer.
+// that is the status's to offer. A failure that is not one of the known
+// refusals (ownership, a lock, reading or writing) keeps its cause.
 func Describe(err error) string {
+	text := describe(err)
+	if cause := causeOf(err); cause != "" {
+		text = strings.TrimSuffix(text, ".") + " (" + cause + ")."
+	}
+	return text
+}
+
+func describe(err error) string {
 	var quotes *TripleQuotesError
 	switch {
 	case errors.As(err, &quotes):
 		return fmt.Sprintf("Nothing was changed: Codex's config.toml has three quote marks in a row on line %d (a multiline string, or inside a comment or another string), and Switcher does not edit a file that has them anywhere.", quotes.Line)
+	case errors.Is(err, ErrHandedBack):
+		return "Nothing was changed: Switcher is handed back, and while it is, it does not point Codex at itself."
 	case errors.Is(err, ErrSelectionChanged):
 		return "Nothing was changed: Codex's config.toml does not select Switcher."
 	case errors.Is(err, ErrEntryRemoved):
@@ -149,13 +170,46 @@ func Describe(err error) string {
 	return "Codex's config.toml could not be changed."
 }
 
-// Selection says which provider config.toml selects, as read back.
+// causeOf is the error's own text when it says more than the refusal it
+// is: where an ownership, lock or I/O failure happened, or why the file
+// does not parse.
+func causeOf(err error) string {
+	var quotes *TripleQuotesError
+	if errors.As(err, &quotes) {
+		return ""
+	}
+	cause := err.Error()
+	for _, known := range []error{ErrHandedBack, ErrSelectionChanged, ErrEntryRemoved, ErrLegacyOwnershipUnknown, ErrInvalidConfig, ErrConfigConflict} {
+		if cause == known.Error() {
+			return ""
+		}
+		// The refusal is already said; its details are the cause.
+		cause = strings.TrimPrefix(cause, known.Error()+": ")
+	}
+	return cause
+}
+
+// Explain is the one message for a refused Codex change, on the server and
+// in hand-back alike: what happened, with its cause, what config.toml
+// selects as read back, and where to see what can be done.
+func Explain(err error, status Status) string {
+	text := Describe(err)
+	if selection := Selection(status); selection != "" {
+		text += " " + selection
+	}
+	return text + " Check Codex status for what Switcher can do."
+}
+
+// Selection says which provider config.toml selects, as read back from a
+// file that parsed; empty when that is unknown.
 func Selection(status Status) string {
 	switch {
-	case status.Condition == "invalid" || status.Condition == "unreadable" || status.Condition == "conflict" && status.Provider == "":
+	case !status.ProviderKnown:
 		return ""
+	case status.Provider == providerID && status.BaseURL != "":
+		return fmt.Sprintf("Codex's config.toml selects Switcher (%s).", status.BaseURL)
 	case status.Provider == providerID:
-		return "Codex's config.toml selects Switcher."
+		return "Codex's config.toml selects Switcher, with no [model_providers.switcher] table."
 	case status.Provider != "":
 		return fmt.Sprintf("Codex's config.toml selects %q.", status.Provider)
 	}

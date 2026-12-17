@@ -576,8 +576,28 @@ func recordedProvider(j journal) string {
 
 func providerIn(line string) any {
 	var parsed map[string]any
-	_ = toml.Unmarshal([]byte(line), &parsed)
+	if toml.Unmarshal([]byte(line), &parsed) != nil {
+		return nil
+	}
 	return parsed["model_provider"]
+}
+
+// readSelection sets what the file selects, read from a whole file that
+// parsed. A file that does not parse leaves it unknown: partial data is no
+// selection.
+func readSelection(status *Status, raw []byte) {
+	var parsed map[string]any
+	if toml.Unmarshal(raw, &parsed) != nil {
+		return
+	}
+	provider, isString := parsed["model_provider"].(string)
+	if _, present := parsed["model_provider"]; present && !isString {
+		return
+	}
+	status.Provider, status.ProviderKnown = provider, true
+	providers, _ := parsed["model_providers"].(map[string]any)
+	entry, _ := providers[providerID].(map[string]any)
+	status.BaseURL, _ = entry["base_url"].(string)
 }
 
 func applyTransaction(f *configFiles, source []byte, sourceExists bool, target []byte, j journal, operation string) error {
@@ -813,6 +833,7 @@ func checkAt(path string, port int) Status {
 	status := newStatus(port)
 	f, err := openConfigFiles(path, false, false)
 	if errors.Is(err, os.ErrNotExist) {
+		status.ProviderKnown = true
 		return status
 	}
 	if err != nil {
@@ -848,7 +869,7 @@ func checkAt(path string, port int) Status {
 		}
 		status.Condition, status.Ownership, status.InstallAction = "pending", "pending", ""
 		status.PendingOperation = j.Operation
-		status.Provider, _ = providerIn(string(raw)).(string)
+		readSelection(&status, raw)
 		return status
 	}
 	return statusOf(raw, exists, j, tracked, port)
@@ -858,9 +879,10 @@ func checkAt(path string, port int) Status {
 func statusOf(raw []byte, exists bool, j journal, tracked bool, port int) Status {
 	status := newStatus(port)
 	if !exists {
+		status.ProviderKnown = true
 		return status
 	}
-	status.Provider, _ = providerIn(string(raw)).(string)
+	readSelection(&status, raw)
 	layout, err := parseLayout(raw)
 	if err != nil {
 		status.Condition, status.InstallAction = "invalid", ""
