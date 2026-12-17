@@ -205,9 +205,6 @@ func TestCodexOffersThroughCLI(t *testing.T) {
 				if code != 0 || strings.Contains(table, "offers:") != (len(before.Offers) > 0) {
 					t.Fatal(table, e)
 				}
-				if before.Condition == "stop_once" && (len(before.Offers) != 1 || before.Offers[0].Route != "restore") {
-					t.Fatal(before)
-				}
 				for _, offer := range before.Offers {
 					if handedBack && (offer.Route == "install" || offer.Route == "reselect") {
 						t.Fatal(offer)

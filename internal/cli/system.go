@@ -126,9 +126,8 @@ func runSetup(c *ctx, args []string) error {
 		} else if *test {
 			// One real request through Switcher's Codex route; the Codex CLI
 			// itself is not run.
-			outcome := result.Outcome
-			if outcome != "success" {
-				return fmt.Errorf("the Switcher route test did not succeed (%s)", strings.ReplaceAll(orDefault(outcome, "unknown"), "_", " "))
+			if result.Outcome != "success" {
+				return fmt.Errorf("the Switcher route test did not succeed (%s)", strings.ReplaceAll(orDefault(result.Outcome, "unknown"), "_", " "))
 			}
 			human = "A test request through Switcher's Codex route succeeded."
 		}

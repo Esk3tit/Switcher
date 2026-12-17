@@ -16,9 +16,9 @@ func hasConnectOffer(st Status) bool {
 	return slices.ContainsFunc(st.Offers, func(o Offer) bool { return operation(o.Route).connects() })
 }
 
-// Exercise each offer on its own copy, including the exact record with
-// only its absolute path relocated. Check never gets to change the input
-// to the existing recovery assertions.
+// Each offer runs on its own copy of the file and record (the record's
+// path relocated) and must produce what it predicted. Check must not
+// change its input.
 func checkOffers(t *testing.T, path string, port int) Status {
 	t.Helper()
 	raw, exists := content(path)
