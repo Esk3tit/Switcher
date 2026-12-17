@@ -715,23 +715,27 @@ func TestAPairedDeviceAtItsShareLeavesTheHostItsWaits(t *testing.T) {
 		go func() { _, _, err := client.WaitHostChange(ctx, etag); done <- err }()
 		held = append(held, done)
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		hostAPI.watch().mu.Lock()
-		holding := hostAPI.watch().devices
-		count := 0
-		for _, n := range holding {
-			count += n
+	waitForDeviceSlots := func(want int) {
+		t.Helper()
+		watch := hostAPI.watch()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			watch.mu.Lock()
+			count := 0
+			for _, n := range watch.devices {
+				count += n
+			}
+			watch.mu.Unlock()
+			if count == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the device holds %d waits, want %d", count, want)
+			}
+			time.Sleep(5 * time.Millisecond)
 		}
-		hostAPI.watch().mu.Unlock()
-		if count == stateWatchPerDevice {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the device holds %d waits, want %d", count, stateWatchPerDevice)
-		}
-		time.Sleep(5 * time.Millisecond)
 	}
+	waitForDeviceSlots(stateWatchPerDevice)
 	if _, _, err := client.WaitHostChange(context.Background(), etag); err == nil || !strings.Contains(err.Error(), "503") {
 		t.Fatalf("a device past its share: %v", err)
 	}
@@ -742,6 +746,9 @@ func TestAPairedDeviceAtItsShareLeavesTheHostItsWaits(t *testing.T) {
 	for _, done := range held {
 		<-done
 	}
+	// Cancel returns on the client before the host necessarily sees the
+	// disconnect and releases the slots in stateWatch.wait.
+	waitForDeviceSlots(0)
 	again, stop := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer stop()
 	if _, _, err := client.WaitHostChange(again, etag); !errors.Is(err, context.DeadlineExceeded) {
