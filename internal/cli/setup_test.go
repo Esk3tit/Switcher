@@ -40,7 +40,7 @@ func TestSetupReportsAnOlderCodexEntry(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := got.Clients[0].Configuration
-	for key, want := range map[string]any{"condition": "misconfigured", "install_action": "update", "restore_action": "restore",
+	for key, want := range map[string]any{"condition": "misconfigured", "scope": "inspected_user_file", "install_action": "update", "restore_action": "restore",
 		"ownership": "tracked", "expected_url": "http://127.0.0.1:8787/codex/v1", "outdated": true} {
 		if config[key] != want {
 			t.Fatalf("%s = %v, want %v in %s", key, config[key], want, out)

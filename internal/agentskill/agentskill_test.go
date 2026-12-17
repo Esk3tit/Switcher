@@ -182,3 +182,21 @@ func TestClaudeConfigDirIsHonoured(t *testing.T) {
 		t.Fatalf("a link outside home must be absolute: %q", target)
 	}
 }
+
+// The skill repairs an older Codex entry only where Codex selects Switcher,
+// and finishes an interrupted change the way it was going: an interrupted
+// undo with undo, never with setup, which would set Codex up again.
+func TestTheSkillKeepsTheUsersCodexChoice(t *testing.T) {
+	text := strings.Join(strings.Fields(string(Content())), " ")
+	for _, want := range []string{
+		"Repair it only when `condition` is `misconfigured` (Codex selects Switcher's entry)",
+		"With `condition` `not_selected` or `other_provider` the user chose another provider in Codex's config",
+		"`switcher setup codex` would take the choice over",
+		"`restore` (an undo) with `switcher setup codex --undo --json`",
+		"`reselect` with `switcher setup codex --reselect --json`",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the skill lacks %q", want)
+		}
+	}
+}

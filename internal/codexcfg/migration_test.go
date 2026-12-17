@@ -314,3 +314,125 @@ func TestARecordOfAnUnknownEntryIsRefused(t *testing.T) {
 		t.Fatalf("unknown entry accepted: %v", err)
 	}
 }
+
+// The user picked another provider; an older untracked Switcher entry sits
+// below it. It is reported, offered for removal only, and removing it keeps
+// their choice. (Setting Codex up would select Switcher: the skill says not
+// to unless they ask.)
+func TestAnUntrackedOlderEntryBesideAnotherProviderKeepsTheirChoice(t *testing.T) {
+	path := writeFile(t, `model_provider = "openai"`+"\n\n"+olderBlock)
+	st := Check(path, 8787)
+	if st.Condition != "not_selected" || st.Ownership != "legacy_candidate" || !st.Outdated || st.InstallAction != "" || st.RestoreAction != "remove_legacy" {
+		t.Fatalf("older entry beside another provider: %+v", st)
+	}
+	if err := UninstallLegacy(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, path); strings.Contains(got, "switcher") || !strings.HasPrefix(got, `model_provider = "openai"`+"\n") {
+		t.Fatalf("removal changed the user's choice: %q", got)
+	}
+	if st := Check(path, 8787); st.Condition != "other_provider" {
+		t.Fatalf("after removal: %+v", st)
+	}
+}
+
+// An undo of an older entry stopped partway is finished by undo. Setup
+// instead finishes it and then sets Codex up again, which is why the
+// dashboard and the skill resume a pending restore with undo.
+func TestAnInterruptedUndoIsFinishedByUndo(t *testing.T) {
+	for _, stage := range []string{"journal_prepared", "config_replaced"} {
+		for _, resume := range []string{"undo", "setup"} {
+			t.Run(stage+"/"+resume, func(t *testing.T) {
+				path := writeFile(t, `model_provider = "openai"`+"\n")
+				olderInstall(t, path, 8787)
+				codexFault = func(s string) error {
+					if s == stage {
+						return errors.New("simulated process exit")
+					}
+					return nil
+				}
+				err := Uninstall(path)
+				codexFault = func(string) error { return nil }
+				if st := Check(path, 8787); err == nil || st.Condition != "pending" || st.PendingOperation != "restore" {
+					t.Fatalf("interrupted undo: %v %+v", err, st)
+				}
+				if resume == "undo" {
+					if err := Uninstall(path); err != nil {
+						t.Fatal(err)
+					}
+					if got := read(t, path); got != `model_provider = "openai"`+"\n" {
+						t.Fatalf("undo resumed: %q", got)
+					}
+					return
+				}
+				if err := InstallAt(path, 8787); err != nil {
+					t.Fatal(err)
+				}
+				if st := Check(path, 8787); st.Condition != "ready" {
+					t.Fatalf("setup over a pending undo: %+v", st)
+				}
+			})
+		}
+	}
+}
+
+// An untracked entry may end its lines differently from the selection line
+// above it. Whether it is the current entry is judged in its own endings.
+func TestAnUntrackedEntryWithOtherLineEndingsThanItsSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, content string
+		outdated      bool
+	}{
+		{"current LF entry, CRLF selection", providerLine + "\r\n\n" + block, false},
+		{"current CRLF entry, LF selection", providerLine + "\n\n" + strings.ReplaceAll(block, "\n", "\r\n"), false},
+		{"older LF entry, CRLF selection", providerLine + "\r\n\n" + olderBlock, true},
+		{"older CRLF entry, LF selection", providerLine + "\n\n" + strings.ReplaceAll(olderBlock, "\n", "\r\n"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeFile(t, tc.content)
+			st := Check(path, 8787)
+			want := map[bool]string{false: "ready", true: "misconfigured"}[tc.outdated]
+			if st.Condition != want || st.Outdated != tc.outdated || st.Ownership != "legacy_candidate" {
+				t.Fatalf("got %+v, want %s outdated=%v", st, want, tc.outdated)
+			}
+			err := InstallAt(path, 8787)
+			if tc.outdated && !errors.Is(err, ErrLegacyOwnershipUnknown) || !tc.outdated && err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+			if got := read(t, path); got != tc.content {
+				t.Fatal("setup changed an untracked entry")
+			}
+		})
+	}
+}
+
+// A selection that was the file's last line, with no line ending, is put
+// back on a line of its own when the user added a line below it meanwhile.
+func TestUndoKeepsALineAddedBelowASelectionWithoutLineEnding(t *testing.T) {
+	for _, tc := range []struct{ original, added, want string }{
+		{`model_provider = "openai" # chosen`, `model = "gpt-5"` + "\n",
+			`model_provider = "openai" # chosen` + "\n" + `model = "gpt-5"` + "\n"},
+		{"approval_policy = \"never\"\r\nmodel_provider = \"openai\" # chosen", "model = \"gpt-5\"\r\n",
+			"approval_policy = \"never\"\r\nmodel_provider = \"openai\" # chosen\r\nmodel = \"gpt-5\"\r\n"},
+		{`model_provider = "openai" # chosen`, "", `model_provider = "openai" # chosen`},
+	} {
+		path := writeFile(t, tc.original)
+		if err := InstallAt(path, 8787); err != nil {
+			t.Fatal(err)
+		}
+		raw := read(t, path)
+		owned := providerLine + eol([]byte(raw))
+		if !strings.Contains(raw, owned) {
+			t.Fatalf("no owned selection in %q", raw)
+		}
+		if err := os.WriteFile(path, []byte(strings.Replace(raw, owned, owned+tc.added, 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := Uninstall(path); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(t, path); got != tc.want {
+			t.Fatalf("undo of %q with %q added:\n got %q\nwant %q", tc.original, tc.added, got, tc.want)
+		}
+	}
+}

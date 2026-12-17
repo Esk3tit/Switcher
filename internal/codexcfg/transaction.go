@@ -158,8 +158,14 @@ func knownBlocks(port int, newline string) []string {
 func ownedNewline(j journal) string { return strings.TrimPrefix(j.OwnedLine, providerLine) }
 
 // outdated reports an owned entry that is not the one this Switcher writes.
+// It is judged in the entry's own line endings: an untracked entry can end
+// its lines differently from the selection line above it.
 func outdated(j journal) bool {
-	return j.OwnedBlock != generatedBlock(j.InstalledPort, ownedNewline(j))
+	newline := "\n"
+	if strings.Contains(j.OwnedBlock, "\r\n") {
+		newline = "\r\n"
+	}
+	return j.OwnedBlock != generatedBlock(j.InstalledPort, newline)
 }
 
 func createInstall(raw []byte, exists bool, port int, path, template string) ([]byte, journal, error) {
@@ -271,7 +277,14 @@ func restoreInstall(raw []byte, j journal) ([]byte, error) {
 			}
 			out = replaceSpan(out, span, "")
 		} else {
-			out = replaceSpan(out, layout.selection, j.OriginalLine)
+			// A selection that was the file's last line, without a line
+			// ending, gets one back when something now follows it: a line
+			// added below would otherwise join it, inside its comment.
+			original := j.OriginalLine
+			if !strings.HasSuffix(original, "\n") && layout.selection.end < len(out) {
+				original += ownedNewline(j)
+			}
+			out = replaceSpan(out, layout.selection, original)
 		}
 	}
 	if err := validateTOML(out); err != nil {

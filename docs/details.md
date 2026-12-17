@@ -532,7 +532,11 @@ Settings and `switcher setup --json` report such an entry as `outdated`;
 the recorded previous provider and the rest of the file, then Codex and
 T3 Code need a restart. An older entry Switcher has no record of needs
 `switcher setup codex --remove-legacy` first, then `switcher setup codex`.
-An entry someone edited is left alone and reported as a conflict. Going back
+Both are for a Codex that selects Switcher's entry: when another provider is
+selected, setup would take that choice over, so the entry is only reported
+(`--remove-legacy` alone removes it and keeps the choice). An interrupted
+undo is finished with `switcher setup codex --undo`. An entry someone edited
+is left alone and reported as a conflict. Going back
 to an older Switcher afterwards: hand Codex back or run
 `switcher setup codex --undo` first, since an older Switcher does not accept
 the new entry's record.

@@ -128,6 +128,7 @@ func runSetup(c *ctx, args []string) error {
 			NextStep      string `json:"next_step,omitempty"`
 			Configuration struct {
 				Condition        string `json:"condition"`
+				Scope            string `json:"scope,omitempty"`
 				ExpectedURL      string `json:"expected_url,omitempty"`
 				Ownership        string `json:"ownership,omitempty"`
 				InstallAction    string `json:"install_action,omitempty"`
