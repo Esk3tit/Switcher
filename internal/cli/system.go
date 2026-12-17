@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"switcher/internal/codexcfg"
+	"switcher/internal/config"
 )
 
 // Settings the command line may change. Network access and the dashboard
@@ -73,6 +75,10 @@ func runInstall(c *ctx, args []string) error {
 	return setupCommand(c, "install", append([]string{"codex"}, args...))
 }
 
+func runUninstall(c *ctx, args []string) error {
+	return setupCommand(c, "uninstall", append([]string{"codex"}, args...))
+}
+
 func runSetup(c *ctx, args []string) error {
 	return setupCommand(c, "setup", args)
 }
@@ -80,7 +86,11 @@ func runSetup(c *ctx, args []string) error {
 func setupCommand(c *ctx, name string, args []string) error {
 	fs := c.flags(name)
 	var undo, test, reselect, legacy bool
-	fs.BoolVar(&reselect, "reselect", false, "")
+	if name == "uninstall" {
+		fs.BoolVar(&legacy, "legacy-remove", false, "")
+	} else {
+		fs.BoolVar(&reselect, "reselect", false, "")
+	}
 	if name == "setup" {
 		fs.BoolVar(&undo, "undo", false, "")
 		fs.BoolVar(&test, "test", false, "")
@@ -89,6 +99,9 @@ func setupCommand(c *ctx, name string, args []string) error {
 	pos, err := c.parse(fs, args, 0, 1)
 	if err != nil {
 		return err
+	}
+	if name == "uninstall" {
+		undo = !legacy
 	}
 	path, actions := "/api/cli-setup/codex/install", 0
 	for _, action := range []struct {
@@ -113,12 +126,28 @@ func setupCommand(c *ctx, name string, args []string) error {
 	if actions != 0 && len(pos) == 0 {
 		return usagef("Codex actions require setup codex")
 	}
+	profile := "?config_path=" + url.QueryEscape(config.CodexConfigPathFor(c.opt.Getenv))
 	if len(pos) == 1 {
 		if pos[0] != "codex" {
 			return usagef("only codex is configured by Switcher; Claude Code switches its own login with: switcher use <account>")
 		}
+		if !test {
+			// Old servers accept edits even during hand-back and ignore the
+			// caller's path. Never send them a mutation. The profile route
+			// also fails closed if the server changes between requests.
+			var support struct {
+				Guarded bool `json:"codex_guarded_edits"`
+			}
+			if err := c.cl.call(http.MethodGet, "/api/cli-setup"+profile, nil, &support); err != nil {
+				return err
+			}
+			if !support.Guarded {
+				return errors.New("Nothing was changed: the running Switcher does not support Codex profile and hand-back checks.")
+			}
+			path += "/profile"
+		}
 		var answer json.RawMessage
-		if err := c.cl.call(http.MethodPost, path, nil, &answer); err != nil {
+		if err := c.cl.call(http.MethodPost, path+profile, nil, &answer); err != nil {
 			return err
 		}
 		var result struct {
@@ -146,6 +175,7 @@ func setupCommand(c *ctx, name string, args []string) error {
 	// selects Switcher, what can be done about it, and whether the entry is
 	// an older Switcher's that has Codex ask for its own login (outdated).
 	var answer struct {
+		Guarded bool `json:"codex_guarded_edits"`
 		Clients []struct {
 			ID            string `json:"id"`
 			Name          string `json:"name"`
@@ -157,7 +187,7 @@ func setupCommand(c *ctx, name string, args []string) error {
 			} `json:"configuration"`
 		} `json:"clients"`
 	}
-	if err := c.cl.call(http.MethodGet, "/api/cli-setup", nil, &answer); err != nil {
+	if err := c.cl.call(http.MethodGet, "/api/cli-setup"+profile, nil, &answer); err != nil {
 		return err
 	}
 	if c.json {

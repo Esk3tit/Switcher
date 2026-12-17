@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -292,7 +293,7 @@ func TestCLISetupUpdatesAnOlderCodexEntry(t *testing.T) {
 		}
 	}
 	w = httptest.NewRecorder()
-	a.handleCLISetupInstall(w, setupRequest(http.MethodPost, "/api/cli-setup/codex/install", "127.0.0.1:1234"))
+	a.handleCLISetupEdit(w, setupRequest(http.MethodPost, "/api/cli-setup/codex/install", "127.0.0.1:1234"))
 	if w.Code != http.StatusOK {
 		t.Fatalf("update: %d %s", w.Code, w.Body.String())
 	}
@@ -316,4 +317,31 @@ func hasAction(config map[string]any, action string) bool {
 		}
 	}
 	return false
+}
+
+// A different server can take the port between the status and the edit.
+// The edit itself must require and verify the path before touching either file.
+func TestCodexProfileEditRequiresMatchingPath(t *testing.T) {
+	managed := filepath.Join(t.TempDir(), "config.toml")
+	other := filepath.Join(t.TempDir(), "config.toml")
+	a := &API{CodexConfigPath: managed}
+	mux := http.NewServeMux()
+	a.Register(mux)
+	for query, want := range map[string]int{
+		"":                                       http.StatusBadRequest,
+		"?config_path=":                          http.StatusBadRequest,
+		"?config_path=" + url.QueryEscape(other): http.StatusConflict,
+		"?config_path=" + url.QueryEscape(managed) + "&config_path=" + url.QueryEscape(other): http.StatusBadRequest,
+	} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, setupRequest(http.MethodPost, "/api/cli-setup/codex/install/profile"+query, "127.0.0.1:1234"))
+		if w.Code != want {
+			t.Errorf("query %q: %d %s", query, w.Code, w.Body.String())
+		}
+	}
+	for _, file := range []string{managed, other} {
+		if entries, err := os.ReadDir(filepath.Dir(file)); err != nil || len(entries) != 0 {
+			t.Errorf("touched %s: %v %v", file, entries, err)
+		}
+	}
 }

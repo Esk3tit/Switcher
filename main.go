@@ -43,7 +43,6 @@ import (
 	"switcher/internal/autostart"
 	"switcher/internal/awake"
 	"switcher/internal/claudesync"
-	"switcher/internal/codexcfg"
 	"switcher/internal/config"
 	"switcher/internal/desktoprelay"
 	"switcher/internal/handback"
@@ -123,25 +122,6 @@ func main() {
 			log.Fatal(err)
 		}
 		run(*port, *desktopRelayPort)
-
-	case args[0] == "uninstall":
-		if len(args) > 2 || (len(args) == 2 && args[1] != "--legacy-remove") {
-			log.Fatal("usage: switcher uninstall [--legacy-remove]")
-		}
-		path := config.CodexConfigPath()
-		var err error
-		if len(args) == 2 {
-			err = codexcfg.UninstallLegacy(path)
-		} else {
-			err = codexcfg.Uninstall(path)
-		}
-		if errors.Is(err, codexcfg.ErrLegacyOwnershipUnknown) {
-			log.Fatal(codexcfg.Explain(err, codexcfg.Check(path, *port).Outcome))
-		}
-		if err != nil {
-			log.Fatalf("switcher uninstall: %v", err)
-		}
-		fmt.Printf("Switcher-owned Codex settings removed from %s.\n", path)
 
 	case args[0] == "tray":
 		if len(args) > 1 {
@@ -455,8 +435,9 @@ func run(port, desktopRelayPort int) {
 	// A Switcher that was handed back stays off its accounts from here on,
 	// before the first usage poll could refresh a token the tools now own.
 	var sharing *remote.Host
+	codexPath := config.CodexConfigPath()
 	handBack := handback.New(config.Dir(), handback.Deps{
-		Codex:      handback.CodexFiles(config.CodexConfigPath(), port),
+		Codex:      handback.CodexFiles(codexPath, port),
 		Desktop:    handback.DesktopRelay(desktopRelay, desktopSettingsPath()),
 		ClaudeCode: handback.ClaudeNative(proxyManager, st, claudeProvider),
 		Accounts:   handback.ProxyAccounts(proxyManager, st),
@@ -506,6 +487,7 @@ func run(port, desktopRelayPort int) {
 		Autostart:        autostart.New(executablePath()),
 		UsageDevices:     usage.OpenDeviceStore(filepath.Join(config.Dir(), "usage-devices")),
 		Quota:            quotaLog,
+		CodexConfigPath:  codexPath,
 		CodexHistory:     usage.OpenCodexHistory(filepath.Join(config.Dir(), "codex-history.json")),
 		MachineName:      remote.MachineName(),
 		// The tray's Quit Switcher: stop as on SIGTERM, which also tells

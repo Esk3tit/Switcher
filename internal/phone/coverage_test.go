@@ -44,6 +44,7 @@ var notOnPhone = map[string]string{
 	"GET /api/handback":                       "handing the tools back is set up on the computer",
 	"POST /api/handback":                      "handing the tools back is set up on the computer",
 	"GET /api/cli-setup":                      "setting up the Codex CLI changes the computer's files",
+	"POST /api/cli-setup/codex/{op}/profile":  "the local command checks the Codex profile before editing files on the computer",
 	"POST /api/cli-setup/codex/install":       "setting up the Codex CLI changes the computer's files",
 	"POST /api/cli-setup/codex/restore":       "setting up the Codex CLI changes the computer's files",
 	"POST /api/cli-setup/codex/test":          "setting up the Codex CLI changes the computer's files",

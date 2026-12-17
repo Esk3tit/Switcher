@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"slices"
@@ -124,7 +125,7 @@ type API struct {
 	// documented statusLine hook without Google OAuth; nil disables it.
 	AntigravityLocal  *antigravity.LocalManager
 	Phone             *phone.Access // optional phone dashboard over the add-on
-	CodexConfigPath   string        // optional test override
+	CodexConfigPath   string        // same profile as hand-back
 	probeCodexForTest func(context.Context) proxy.ProbeCodexResult
 	syncClaudeForTest func(context.Context, map[string]string) (claudesync.Result, error)
 
@@ -167,10 +168,11 @@ func (a *API) Register(mux *http.ServeMux) {
 	a.registerAntigravityLocalRoutes(mux)
 	mux.HandleFunc("POST /api/claude/sync", a.handleClaudeSync)
 	mux.HandleFunc("GET /api/cli-setup", a.handleCLISetup)
-	mux.HandleFunc("POST /api/cli-setup/codex/install", a.handleCLISetupInstall)
-	mux.HandleFunc("POST /api/cli-setup/codex/reselect", a.handleCLISetupReselect)
-	mux.HandleFunc("POST /api/cli-setup/codex/restore", a.handleCLISetupRestore)
-	mux.HandleFunc("POST /api/cli-setup/codex/remove-legacy", a.handleCLISetupRemoveLegacy)
+	mux.HandleFunc("POST /api/cli-setup/codex/install", a.handleCLISetupEdit)
+	mux.HandleFunc("POST /api/cli-setup/codex/reselect", a.handleCLISetupEdit)
+	mux.HandleFunc("POST /api/cli-setup/codex/restore", a.handleCLISetupEdit)
+	mux.HandleFunc("POST /api/cli-setup/codex/remove-legacy", a.handleCLISetupEdit)
+	mux.HandleFunc("POST /api/cli-setup/codex/{op}/profile", a.handleCLISetupEdit)
 	mux.HandleFunc("POST /api/cli-setup/codex/test", a.handleCodexRouteTest)
 	mux.HandleFunc("POST /api/login", a.handleLoginStart)
 	mux.HandleFunc("POST /remote/login/callback", a.changing(a.handleRemoteLoginCallback))
@@ -277,8 +279,30 @@ var cliSetupTargets = []struct {
 		"Not routed through Switcher: Google suspends Antigravity accounts used through other tools. Use in Antigravity signs agy in to the account you pick."},
 }
 
-func (a *API) handleCLISetup(w http.ResponseWriter, r *http.Request) {
+// The CLI names the file it resolved. The path is only an assertion:
+// no client-supplied path is ever opened. The dashboard uses this server's
+// profile, so only the CLI's profile-specific edit route requires a path.
+func (a *API) checkCodexProfile(w http.ResponseWriter, r *http.Request) bool {
 	if !loopbackOnly(w, r) {
+		return false
+	}
+	paths, supplied := r.URL.Query()["config_path"]
+	if !supplied && r.PathValue("op") == "" {
+		return true
+	}
+	if len(paths) != 1 || paths[0] == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "A single Codex config path is required."})
+		return false
+	}
+	if managed := a.cliSetupPath(); paths[0] != managed {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": fmt.Sprintf("Nothing was changed: the command requested %q, but the running Switcher manages %q.", paths[0], managed)})
+		return false
+	}
+	return true
+}
+
+func (a *API) handleCLISetup(w http.ResponseWriter, r *http.Request) {
+	if !a.checkCodexProfile(w, r) {
 		return
 	}
 	codex := a.codexStatus()
@@ -334,12 +358,12 @@ func (a *API) handleCLISetup(w http.ResponseWriter, r *http.Request) {
 		}
 		clients = append(clients, client)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"codex": codex, "clients": clients})
+	writeJSON(w, http.StatusOK, map[string]any{"codex": codex, "clients": clients, "codex_guarded_edits": true})
 }
 
 // composeCodexStatus is codexcfg's status under this server's one policy:
 // while Switcher is handed back it does not point Codex at itself, so that is
-// neither offered nor, in changeCodex, done. Hand-back's own way back does it.
+// neither offered nor, in handleCLISetupEdit, done. Hand-back's own way back does it.
 // It runs inside withStableSetup, like the edit it may follow.
 func (a *API) composeCodexStatus() cliSetupConfig {
 	status := cliSetupConfig{Status: codexcfg.Check(a.cliSetupPath(), a.cliSetupPort()), Scope: "inspected_user_file"}
@@ -375,11 +399,29 @@ func (a *API) codexStatus() cliSetupConfig {
 	return status
 }
 
-// changeCodex runs the hand-back gate, the edit and the read-back as one
-// operation with respect to hand-back. A refusal says what happened and what
-// config.toml now selects, through the formatter hand-back shares.
-func (a *API) changeCodex(w http.ResponseWriter, r *http.Request, connect bool, edit func(path string, port int) error) {
-	if !loopbackOnly(w, r) {
+// Both the dashboard and the profile-specific CLI route use the same gate,
+// edit and read-back, serialized with hand-back.
+func (a *API) handleCLISetupEdit(w http.ResponseWriter, r *http.Request) {
+	if !a.checkCodexProfile(w, r) {
+		return
+	}
+	route := r.PathValue("op")
+	if route == "" {
+		route = strings.TrimPrefix(r.URL.Path, "/api/cli-setup/codex/")
+	}
+	var edit func(string, int) error
+	var connect bool
+	switch route {
+	case "install":
+		edit, connect = codexcfg.InstallAt, true
+	case "reselect":
+		edit, connect = codexcfg.ReselectAt, true
+	case "restore":
+		edit = func(path string, _ int) error { return codexcfg.Uninstall(path) }
+	case "remove-legacy":
+		edit = func(path string, _ int) error { return codexcfg.UninstallLegacy(path) }
+	default:
+		http.NotFound(w, r)
 		return
 	}
 	path, port := a.cliSetupPath(), a.cliSetupPort()
@@ -406,22 +448,6 @@ func (a *API) changeCodex(w http.ResponseWriter, r *http.Request, connect bool, 
 	if !a.withStableSetup(run) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": setupBusy})
 	}
-}
-
-func (a *API) handleCLISetupInstall(w http.ResponseWriter, r *http.Request) {
-	a.changeCodex(w, r, true, codexcfg.InstallAt)
-}
-
-func (a *API) handleCLISetupReselect(w http.ResponseWriter, r *http.Request) {
-	a.changeCodex(w, r, true, codexcfg.ReselectAt)
-}
-
-func (a *API) handleCLISetupRestore(w http.ResponseWriter, r *http.Request) {
-	a.changeCodex(w, r, false, func(path string, _ int) error { return codexcfg.Uninstall(path) })
-}
-
-func (a *API) handleCLISetupRemoveLegacy(w http.ResponseWriter, r *http.Request) {
-	a.changeCodex(w, r, false, func(path string, _ int) error { return codexcfg.UninstallLegacy(path) })
 }
 
 // LocalOnly guards the API against other websites: it rejects requests

@@ -122,7 +122,7 @@ func readFile(t *testing.T, name string) string {
 func TestCodexOffersDocumented(t *testing.T) {
 	for _, path := range []string{"../agentskill/SKILL.md", "../../docs/cli.md"} {
 		text := readFile(t, path)
-		for _, field := range []string{"offers", "action", "route", "label", "command", "file_changed", "outcome", "refusal", "stop_once", "provider_present", "table_present", "already_off"} {
+		for _, field := range []string{"offers", "action", "route", "label", "command", "file_changed", "outcome", "refusal", "stop_once", "provider_present", "table_present", "already_off", "codex_guarded_edits", "CODEX_HOME", "--legacy-remove"} {
 			if !strings.Contains(text, field) {
 				t.Errorf("%s does not explain %s", path, field)
 			}

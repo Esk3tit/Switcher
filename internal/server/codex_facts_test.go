@@ -19,6 +19,7 @@ import (
 // the same file.
 func codexAPI(t *testing.T, path string) (*API, string) {
 	t.Helper()
+	t.Setenv("CODEX_HOME", filepath.Dir(path))
 	a := &API{Settings: settings.New(t.TempDir()), CodexConfigPath: path, Port: 8787,
 		Handback: handback.New(t.TempDir(), handback.Deps{Codex: handback.CodexFiles(path, 8787)})}
 	mux := http.NewServeMux()
@@ -213,6 +214,44 @@ func TestUndoBareSwitcherSelection(t *testing.T) {
 		}
 		if raw, err := os.ReadFile(path); err != nil || string(raw) != switcherLine {
 			t.Fatalf("selection changed: %q %v", raw, err)
+		}
+	}
+}
+
+func TestCodexCommandsRefuseDifferentProfile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	other := filepath.Join(t.TempDir(), "other + #&?", "config.toml")
+	if err := os.Mkdir(filepath.Dir(other), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const managed = "model_provider = 'openai'\n"
+	const requested = "model_provider = 'other'\n"
+	writeConfig(t, path, managed)
+	writeConfig(t, other, requested)
+	_, url := codexAPI(t, path)
+	t.Setenv("CODEX_HOME", filepath.Dir(other))
+	rules := codexMessageRules(t)
+	for _, args := range [][]string{
+		{"install"}, {"install", "--reselect"}, {"uninstall"}, {"uninstall", "--legacy-remove"},
+		{"setup"}, {"setup", "codex"}, {"setup", "codex", "--reselect"},
+		{"setup", "codex", "--undo"}, {"setup", "codex", "--remove-legacy"}, {"setup", "codex", "--test"},
+	} {
+		code, out, e := runCLI(t, url, append(args, "--json")...)
+		var answer struct{ Error string }
+		if code == 0 || json.Unmarshal([]byte(out), &answer) != nil || !strings.Contains(answer.Error, path) || !strings.Contains(answer.Error, other) {
+			t.Errorf("%v profile mismatch: %d %s %s", args, code, out, e)
+		}
+		for _, rule := range rules {
+			if rule.MatchString(answer.Error) {
+				t.Errorf("not facts only: %s", answer.Error)
+			}
+		}
+	}
+	for file, want := range map[string]string{path: managed, other: requested} {
+		data, err := os.ReadFile(file)
+		entries, _ := os.ReadDir(filepath.Dir(file))
+		if err != nil || string(data) != want || len(entries) != 1 {
+			t.Errorf("changed %s: %q %v %v", file, data, entries, err)
 		}
 	}
 }

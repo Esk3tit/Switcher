@@ -102,6 +102,13 @@ func TestSetupRejectsCombinedActionsBeforeDispatch(t *testing.T) {
 
 func TestInstallUsesSetupRoutes(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("config_path") == "" {
+			t.Error("missing CLI profile")
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/cli-setup" {
+			io.WriteString(w, `{"codex_guarded_edits":true}`)
+			return
+		}
 		if r.Method != http.MethodPost {
 			t.Errorf("method = %s", r.Method)
 		}
@@ -115,11 +122,33 @@ func TestInstallUsesSetupRoutes(t *testing.T) {
 			args = append(args, "--reselect")
 		}
 		code, out, e := run(t, srv.URL, "", args...)
-		if code != 0 || !strings.Contains(out, "/api/cli-setup/codex/"+route) {
+		if code != 0 || !strings.Contains(out, "/api/cli-setup/codex/"+route+"/profile") {
 			t.Fatalf("%v: %d %s %s", args, code, out, e)
 		}
 	}
 	if code, _, _ := run(t, srv.URL, "", "install", "--undo"); code != exitUsage {
 		t.Fatal("install accepted --undo")
+	}
+}
+
+// A 1.1.0 server accepts setup even while handed back. No mutation can
+// reach it, including a removal that might target a different profile.
+func TestCodexEditsRefuseOlderServerBeforePosting(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/api/cli-setup" {
+			t.Errorf("unexpected request to old server: %s %s", r.Method, r.URL.Path)
+		}
+		io.WriteString(w, `{"codex":{"condition":"missing"},"clients":[{"id":"codex","capability":"configure_user_file"}]}`)
+	}))
+	defer srv.Close()
+	for _, args := range [][]string{
+		{"install"}, {"install", "--reselect"}, {"uninstall"}, {"uninstall", "--legacy-remove"},
+		{"setup", "codex"}, {"setup", "codex", "--reselect"},
+		{"setup", "codex", "--undo"}, {"setup", "codex", "--remove-legacy"},
+	} {
+		code, out, e := run(t, srv.URL, "", append(args, "--json")...)
+		if code != exitFail || !strings.Contains(e, "hand-back") || !strings.Contains(out, "hand-back") {
+			t.Errorf("%v: %d %s %s", args, code, out, e)
+		}
 	}
 }

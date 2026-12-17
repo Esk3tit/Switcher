@@ -644,14 +644,26 @@ to an older Switcher afterwards: hand Codex back or run
 `switcher setup codex --undo` first, since an older Switcher does not accept
 the new entry's record.
 
-`switcher uninstall` restores the previous Codex provider selection when
-Switcher recorded it during setup. Older, untracked configurations have no
-recoverable previous selection; use `switcher uninstall --legacy-remove` to
-remove only a recognized legacy Switcher entry. Codex setup respects an
-absolute, user-owned `CODEX_HOME` with no symlinked path components. The
-menu app can inspect that variable only if it was present in the app's own
-environment; a terminal-only override needs the CLI command. The first
-`.switcher-backup` of an existing config is kept.
+`switcher uninstall` and `switcher uninstall --legacy-remove` are aliases
+for `switcher setup codex --undo` and `switcher setup codex --remove-legacy`.
+Both use the running server. A recognized legacy entry has no recorded
+previous selection. The first `.switcher-backup` of an existing config is kept.
+
+The server manages one Codex profile for setup and hand-back. At startup
+it uses `$CODEX_HOME/config.toml` when set, otherwise `~/.codex/config.toml`.
+Use an absolute, user-owned directory without symlinked components.
+For a different profile, start the server and invoke the command with the
+same `CODEX_HOME`. A terminal-only override cannot redirect a running server.
+The CLI sends the path it resolved. If the paths differ, the server names
+both paths and leaves both profiles untouched. The dashboard always uses
+the server's profile. Keep the same server profile across hand-back and
+its reversal. The hand-back record stores whether to reinstall the entry.
+After a restart, reversal applies to the profile the server now manages.
+
+Before any config edit the CLI checks for `codex_guarded_edits` on
+`GET /api/cli-setup`. This means the server checks the requested path and
+enforces hand-back. Older servers such as 1.1.0 never receive the edit.
+The edit itself requires a matching path on a route older servers lack.
 
 ## Switching rules, precisely
 

@@ -119,7 +119,7 @@ func (a *API) saveCodexProbe(record codexProbeRecord) error {
 }
 
 func (a *API) handleCodexRouteTest(w http.ResponseWriter, r *http.Request) {
-	if !loopbackOnly(w, r) {
+	if !a.checkCodexProfile(w, r) {
 		return
 	}
 	input, err := io.ReadAll(io.LimitReader(r.Body, 1))

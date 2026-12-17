@@ -53,6 +53,7 @@ does this for you, and a source build (`make install`) is the same binary.
 | `switcher phone [on\|off\|approve <code>\|deny <id>\|revoke <id> --yes]` | Use Switcher from your phone over Tailscale; see [phone](phone.md) |
 | `switcher desktop [connect\|disconnect\|restart --yes\|sync --yes]` | Route Claude Desktop through Switcher; `sync` copies the session pointers each account is missing so every account lists every Claude Code session (quits and reopens Claude Desktop, after backing up its indexes) |
 | `switcher install [--reselect]` | Alias for `switcher setup codex [--reselect]`. Both require the running server and refuse while handed back. |
+| `switcher uninstall [--legacy-remove]` | Alias for `switcher setup codex --undo`, or `--remove-legacy` with the flag. Both use the running server. |
 | `switcher setup [codex [--undo\|--test\|--reselect\|--remove-legacy]]` | Show CLI setup and verified Codex edits, change the Codex user file, or test the route. See [Codex setup](#codex-setup). |
 | `switcher hand-back [on --yes\|off]` | Hand every tool back to its provider before removing Switcher (Codex config, Claude Desktop settings, sharing, logins), or set everything up again |
 | `switcher settings [set key=value ...]` | Display, banked-reset and automatic Claude switching (`auto_switch_claude`) settings |
@@ -74,8 +75,19 @@ email. `switcher help <command>` explains one command.
 
 ## Codex setup
 
-Read `switcher setup --json` before acting. In the `codex` client's
-`configuration`, `offers` is the list of edits verified against the current
+Read `switcher setup --json` before acting. The top-level
+`codex_guarded_edits` says whether the running server checks the requested
+profile and enforces hand-back. Without that support the CLI refuses
+config edits, including `install` and `uninstall`, before sending them.
+
+The CLI and server must resolve the same `config.toml`. Both use
+`CODEX_HOME` or default to `~/.codex`. An override in just the terminal
+that selects a different profile produces an error naming both paths.
+Neither file changes. To use a custom profile, start the server and run
+the commands with the same absolute `CODEX_HOME`. Keep that profile
+through hand-back and reversal, including across server restarts.
+
+In the `codex` client's `configuration`, `offers` lists edits verified against the current
 file and ownership record. The same list supplies the table's `offers:`
 column and the dashboard buttons. Each offer gives its `action`, button
 `label`, API `route`, CLI `command`, whether the file changes

@@ -45,12 +45,21 @@ func Dir() string {
 
 // CodexConfigPath returns the user's codex CLI configuration file.
 func CodexConfigPath() string {
-	if root := os.Getenv("CODEX_HOME"); root != "" {
+	return CodexConfigPathFor(os.Getenv)
+}
+
+// CodexConfigPathFor resolves the profile in the caller's environment.
+func CodexConfigPathFor(getenv func(string) string) string {
+	if root := getenv("CODEX_HOME"); root != "" {
 		return filepath.Join(root, "config.toml")
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		panic("switcher: cannot determine home directory: " + err.Error())
+	home := getenv("HOME")
+	if home == "" {
+		var err error
+		home, err = os.UserHomeDir()
+		if err != nil {
+			panic("switcher: cannot determine home directory: " + err.Error())
+		}
 	}
 	return filepath.Join(home, ".codex", "config.toml")
 }
