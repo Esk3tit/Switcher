@@ -337,25 +337,15 @@ func (a *API) handleCLISetup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"codex": codex, "clients": clients})
 }
 
-// codexConnectRefused is the one place that decides whether this Switcher
-// may point Codex at itself: not while it is handed back. The status offers
-// nothing it refuses, and the routes refuse it. Hand-back's own way back
-// points Codex at Switcher through hand-back, not through these routes.
-func (a *API) codexConnectRefused() error {
-	if a.handedBack() {
-		return codexcfg.ErrHandedBack
-	}
-	return nil
-}
-
-// composeCodexStatus runs under the same hand-back lock as the edit.
+// composeCodexStatus is codexcfg's status under this server's one policy:
+// while Switcher is handed back it does not point Codex at itself, so that is
+// neither offered nor, in changeCodex, done. Hand-back's own way back does it.
+// It runs inside withStableSetup, like the edit it may follow.
 func (a *API) composeCodexStatus() cliSetupConfig {
 	status := cliSetupConfig{Status: codexcfg.Check(a.cliSetupPath(), a.cliSetupPort()), Scope: "inspected_user_file"}
-	status.HandedBack = a.codexConnectRefused() != nil
-	if status.HandedBack {
-		status.Offers = slices.DeleteFunc(status.Offers, func(o codexcfg.Offer) bool {
-			return o.Route == "install" || o.Route == "reselect"
-		})
+	if a.handedBack() {
+		status.HandedBack = true
+		status.Offers = slices.DeleteFunc(status.Offers, codexcfg.Offer.Connects)
 		for i := range status.Offers {
 			status.Offers[i].Outcome.HandedBack = true
 		}
@@ -385,34 +375,25 @@ func (a *API) codexStatus() cliSetupConfig {
 	return status
 }
 
-// writeCodexSetupError says what happened and what config.toml now
-// selects, through the formatter hand-back shares. What can be done next is
-// the status's to offer, so the message names no command or action.
-func (a *API) writeCodexSetupError(w http.ResponseWriter, err error) {
-	code := http.StatusInternalServerError
-	if errors.Is(err, codexcfg.ErrConfigConflict) || errors.Is(err, codexcfg.ErrInvalidConfig) ||
-		errors.Is(err, codexcfg.ErrSelectionChanged) || errors.Is(err, codexcfg.ErrEntryRemoved) ||
-		errors.Is(err, codexcfg.ErrLegacyOwnershipUnknown) || errors.Is(err, codexcfg.ErrHandedBack) {
-		code = http.StatusConflict
-	}
-	writeJSON(w, code, map[string]string{"error": codexcfg.Explain(err, codexcfg.Check(a.cliSetupPath(), a.cliSetupPort()).Outcome)})
-}
-
-// Gate, edit and read-back are one operation with respect to hand-back.
-// Its own reversal calls Install directly while still handed back.
-func (a *API) changeCodex(w http.ResponseWriter, r *http.Request, connect bool, edit func() error) {
+// changeCodex runs the hand-back gate, the edit and the read-back as one
+// operation with respect to hand-back. A refusal says what happened and what
+// config.toml now selects, through the formatter hand-back shares.
+func (a *API) changeCodex(w http.ResponseWriter, r *http.Request, connect bool, edit func(path string, port int) error) {
 	if !loopbackOnly(w, r) {
 		return
 	}
+	path, port := a.cliSetupPath(), a.cliSetupPort()
 	run := func() {
-		if connect {
-			if err := a.codexConnectRefused(); err != nil {
-				a.writeCodexSetupError(w, err)
-				return
-			}
+		err := codexcfg.ErrHandedBack
+		if !connect || !a.handedBack() {
+			err = edit(path, port)
 		}
-		if err := edit(); err != nil {
-			a.writeCodexSetupError(w, err)
+		if err != nil {
+			code := http.StatusInternalServerError
+			if codexcfg.Refused(err) {
+				code = http.StatusConflict
+			}
+			writeJSON(w, code, map[string]string{"error": codexcfg.Explain(err, codexcfg.Check(path, port).Outcome)})
 			return
 		}
 		status := a.composeCodexStatus()
@@ -428,19 +409,19 @@ func (a *API) changeCodex(w http.ResponseWriter, r *http.Request, connect bool, 
 }
 
 func (a *API) handleCLISetupInstall(w http.ResponseWriter, r *http.Request) {
-	a.changeCodex(w, r, true, func() error { return codexcfg.InstallAt(a.cliSetupPath(), a.cliSetupPort()) })
+	a.changeCodex(w, r, true, codexcfg.InstallAt)
 }
 
 func (a *API) handleCLISetupReselect(w http.ResponseWriter, r *http.Request) {
-	a.changeCodex(w, r, true, func() error { return codexcfg.ReselectAt(a.cliSetupPath(), a.cliSetupPort()) })
+	a.changeCodex(w, r, true, codexcfg.ReselectAt)
 }
 
 func (a *API) handleCLISetupRestore(w http.ResponseWriter, r *http.Request) {
-	a.changeCodex(w, r, false, func() error { return codexcfg.Uninstall(a.cliSetupPath()) })
+	a.changeCodex(w, r, false, func(path string, _ int) error { return codexcfg.Uninstall(path) })
 }
 
 func (a *API) handleCLISetupRemoveLegacy(w http.ResponseWriter, r *http.Request) {
-	a.changeCodex(w, r, false, func() error { return codexcfg.UninstallLegacy(a.cliSetupPath()) })
+	a.changeCodex(w, r, false, func(path string, _ int) error { return codexcfg.UninstallLegacy(path) })
 }
 
 // LocalOnly guards the API against other websites: it rejects requests
